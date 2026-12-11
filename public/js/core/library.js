@@ -10,7 +10,7 @@
 import { Emitter } from './emitter.js';
 import { db } from './db.js';
 import { headBytesNeeded, parseTags } from './metadata.js';
-import { hashString, trackFingerprint } from './format.js';
+import { trackFingerprint, trackId } from './format.js';
 
 export const AUDIO_EXTENSIONS = ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'weba'];
 export const supportsFolderAccess = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
@@ -416,7 +416,7 @@ async function buildTrack(location, entry) {
   }
 
   return {
-    id: `t${hashString(`${location.id}|${entry.path}`).toString(36)}`,
+    id: trackId(location.id, entry.path),
     locationId: location.id,
     path: entry.path,
     fileName: entry.name,

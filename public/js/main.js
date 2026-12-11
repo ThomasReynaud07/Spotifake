@@ -47,6 +47,13 @@ class App extends Emitter {
     mountSidebar(this);
     mountPlayerBar(this);
     window.addEventListener('hashchange', () => this.#route());
+    // Fichiers ajoutés dans un dossier pendant que l'application était en arrière-plan.
+    let lastScan = Date.now();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastScan < 30_000) return;
+      lastScan = Date.now();
+      this.library.scanAll();
+    });
     this.#route();
     this.#bindGlobalEvents();
 
@@ -100,7 +107,8 @@ class App extends Emitter {
         : await this.library.addFiles(await pickFilesFallback());
       if (!location) return;
       const count = this.library.countTracks(location.id);
-      toast(`« ${location.name} » ajouté : ${plural(count, 'titre trouvé', 'titres trouvés')}.`, count > 0 ? 'success' : 'info');
+      if (count > 0) toast(`« ${location.name} » ajouté : ${plural(count, 'titre trouvé', 'titres trouvés')}.`, 'success');
+      else toast(`Aucun fichier audio dans « ${location.name} ». Vérifiez que c'est bien le bon dossier (MP3, FLAC, OGG, WAV, M4A…).`, 'error', 9000);
     } catch (error) {
       if (error.name !== 'AbortError') toast(error.message, 'error');
     }

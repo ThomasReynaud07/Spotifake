@@ -49,6 +49,12 @@ export function hashString(str) {
   return hash >>> 0;
 }
 
+/** Identifiant stable d'un morceau (2 hachages indépendants : collisions négligeables). */
+export function trackId(locationId, path) {
+  const key = `${locationId}|${path}`;
+  return `t${hashString(key).toString(36)}${hashString(`${path.length}#${key}`).toString(36)}`;
+}
+
 /** Normalise un texte pour la recherche : minuscules, sans accents. */
 export function normalizeText(str) {
   return String(str ?? '')

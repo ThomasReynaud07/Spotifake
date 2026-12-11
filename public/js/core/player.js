@@ -21,6 +21,7 @@ export class Player extends Emitter {
   repeat = 'off';
 
   #originalQueue = [];
+  #failures = 0; // échecs consécutifs : évite de boucler si toute la file est illisible
   #objectUrl = null;
   #loadToken = 0;
 
@@ -30,6 +31,7 @@ export class Player extends Emitter {
     this.audio.preload = 'auto';
 
     this.audio.addEventListener('play', () => this.emit('state'));
+    this.audio.addEventListener('playing', () => (this.#failures = 0));
     this.audio.addEventListener('pause', () => this.emit('state'));
     this.audio.addEventListener('volumechange', () => this.emit('state'));
     this.audio.addEventListener('timeupdate', () => this.emit('time'));
@@ -170,6 +172,7 @@ export class Player extends Emitter {
   #fail(message) {
     this.emit('error', `« ${this.current?.title ?? 'Morceau'} » : ${message}`);
     this.emit('state');
+    if (++this.#failures < this.queue.length) setTimeout(() => this.next(true), 400);
   }
 
   #save() {

@@ -71,3 +71,12 @@ test('compareValues trie les vides en dernier et les nombres numériquement', ()
   assert.equal(compareValues('école', 'Ecole'), 0);
   assert.ok(compareValues('Titre 2', 'Titre 10') < 0);
 });
+
+test('trackId : stable, distinct selon l’emplacement et le chemin', async () => {
+  const { trackId } = await import('../public/js/core/format.js');
+  assert.equal(trackId('loc', 'a/b.mp3'), trackId('loc', 'a/b.mp3'));
+  assert.notEqual(trackId('loc', 'a/b.mp3'), trackId('loc2', 'a/b.mp3'));
+  const ids = new Set();
+  for (let i = 0; i < 100_000; i++) ids.add(trackId('loc', `dossier/morceau ${i}.mp3`));
+  assert.equal(ids.size, 100_000);
+});
