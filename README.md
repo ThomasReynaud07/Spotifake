@@ -54,7 +54,7 @@ public/js/
     library.js   emplacements, analyse des fichiers, cache, import
     metadata.js  lecture ID3v1/v2, FLAC, OGG (sans dépendance, testé)
     network.js   client MQTT : présence, catalogue, envoi et réception de fichiers
-    protocol.js  topics, trames binaires, validation des données reçues (testé)
+    protocol.js  enveloppe BitRuisseau, catalogue, découpage des fichiers, validation (testé)
     playlists.js playlists persistantes (testé)
     player.js    file de lecture, aléatoire, répétition
     db.js        IndexedDB (réglages, cache, dossiers mémorisés, playlists)
@@ -67,21 +67,25 @@ test/            tests unitaires
 Le serveur Node relaie donc les octets du navigateur vers le broker sans les lire ; la librairie `mqtt` tourne dans
 le navigateur et parle directement au broker à travers ce tunnel.
 
-### Protocole MQTT
+### Protocole BitRuisseau (MQTT)
 
-Tout est rangé sous `spotifake/v1/` pour ne pas se mélanger avec les autres projets du broker partagé.
+Protocole commun de la classe : un seul topic, **`elchoco/bitruisseau`** (QoS 1, jamais retenu), et une enveloppe
+`{ v, id, from, to, ts, type, payload }`. `to` vaut l'identifiant du destinataire ou `*` ; un nœud ignore ses propres
+messages et ceux adressés à un autre.
 
-| Topic | Contenu | Retenu |
+| `type` | De → à | `payload` |
 | --- | --- | --- |
-| `presence/<id>` | `{ name, trackCount }` — message vide = hors ligne | oui |
-| `catalog/<id>` | `{ tracks: [ … ] }` — métadonnées uniquement, jamais de chemin local | oui |
-| `to/<id>/req` | demandes : `{ t: 'get-file', from, id, req }` ou `{ t: 'get-covers', from, ids }` | non |
-| `to/<id>/cover/<expéditeur>` | `{ id, data }` — pochette JPEG en data-URL | non |
-| `to/<id>/file/<expéditeur>/<req>` | trames binaires d'un fichier | non |
+| `announce-presence` | nœud → `*` | `{ name, count }` |
+| `catalog-request` | nœud → `*` ou nœud | `{}` |
+| `catalog-response` | nœud → demandeur | `{ media: [{ name, title, artist, year, duration, size }] }` |
+| `file-request` | demandeur → nœud | `{ name }` |
+| `file-response` | nœud → demandeur | `{ name, size, data }` (fichier ≤ 760 Kio, base64) |
+| `file-chunk` | nœud → demandeur | `{ name, size, index, count, data }` (morceaux de 512 Kio) |
 
-- **Présence** : à la connexion on publie `presence/<id>` ; un *testament* MQTT l'efface si la connexion tombe brutalement.
-  Comme ces messages sont retenus, un nouvel arrivant voit immédiatement tout le monde.
-- **Fichier** : une trame = 1 octet de type (`0` en-tête, `1` morceau, `2` fin, `3` erreur) puis le contenu.
-  Les fichiers sont envoyés par morceaux de 48 Ko numérotés (8 en vol, accusés QoS 1) et réassemblés puis vérifiés
-  (nombre de morceaux et taille) à l'arrivée.
-- **Sécurité** : tout ce qui vient d'un autre pair est validé (types, longueurs, noms de fichiers, identifiants de topic).
+- `duration` en millisecondes, `size` en octets, `year` = 0 si inconnue. Un média est identifié par son nom de fichier.
+- **Pas de message de départ** : on s'annonce toutes les 10 s, et un nœud muet depuis 45 s disparaît de la liste.
+- **Limites** : 1000 titres par catalogue, 10 Mio par fichier (les fichiers plus gros ne sont pas partagés), 1 Mio par message.
+- Un fichier introuvable ne reçoit **aucune réponse** : le demandeur abandonne après 30 s sans nouvelles.
+- **Version** : on publie `v = 1` (comme la spécification BitRuisseau) et on accepte `v` de 1 à 3. Le tableau des versions de la
+  classe indique que la v1 est retirée le 12.12.2026 : si le broker la refuse, changer `PROTOCOL_VERSION` dans `protocol.js`.
+- **Sécurité** : tout ce qui vient d'un autre nœud est validé (types, tailles, nombre de morceaux, noms de fichiers).

@@ -1,79 +1,98 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  FRAME, FileAssembler, decodeFrame, encodeFrame, isSafeId, parseCatalog, parsePresence, parseTopic, safeFileName, sanitizeRemoteTrack, topics,
+  CHUNK_SIZE, FileAssembler, MAX_CATALOG, SINGLE_MESSAGE_MAX, TOPIC, fileMessages, fromMedia, makeEnvelope, parseEnvelope, safeFileName, toMedia,
 } from '../public/js/core/protocol.js';
 
-test('les topics se lisent dans les deux sens', () => {
-  assert.deepEqual(parseTopic(topics.presence('abc')), { kind: 'presence', id: 'abc' });
-  assert.deepEqual(parseTopic(topics.catalog('abc')), { kind: 'catalog', id: 'abc' });
-  assert.deepEqual(parseTopic(topics.request('abc')), { kind: 'request', id: 'abc' });
-  assert.deepEqual(parseTopic(topics.cover('me', 'you')), { kind: 'cover', id: 'me', from: 'you' });
-  assert.deepEqual(parseTopic(topics.file('me', 'you', 'r1')), { kind: 'file', id: 'me', from: 'you', req: 'r1' });
-  assert.equal(parseTopic('autre/projet/presence/x'), null);
-  assert.equal(parseTopic(`${topics.presence('a')}/extra`), null);
+const envelope = (over = {}) => JSON.stringify({ v: 1, id: 'x', from: 'bob', to: '*', ts: 'now', type: 'catalog-request', payload: {}, ...over });
+
+test('le topic est celui de la classe', () => assert.equal(TOPIC, 'elchoco/bitruisseau'));
+
+test('makeEnvelope produit une enveloppe conforme', () => {
+  const e = makeEnvelope({ from: 'moi', type: 'announce-presence', payload: { name: 'Léa', count: 3 } });
+  assert.equal(e.v, 1);
+  assert.equal(e.to, '*');
+  assert.match(e.id, /^[0-9a-f-]{36}$/);
+  assert.ok(!Number.isNaN(Date.parse(e.ts)));
 });
 
-test('isSafeId refuse séparateurs et jokers MQTT', () => {
-  assert.ok(isSafeId('a1b2-c_3'));
-  for (const bad of ['', 'a/b', 'a+', '#', 'a b', 'x'.repeat(65), null]) assert.ok(!isSafeId(bad), String(bad));
+test('parseEnvelope ignore mes messages, ceux d’un autre destinataire et les invalides', () => {
+  assert.equal(parseEnvelope(envelope(), 'moi').from, 'bob');
+  assert.equal(parseEnvelope(envelope({ to: 'moi' }), 'moi').to, 'moi');
+  assert.equal(parseEnvelope(envelope({ from: 'moi' }), 'moi'), null);
+  assert.equal(parseEnvelope(envelope({ to: 'alice' }), 'moi'), null);
+  assert.equal(parseEnvelope(envelope({ v: 9 }), 'moi'), null);
+  assert.equal(parseEnvelope(envelope({ payload: null }), 'moi'), null);
+  assert.equal(parseEnvelope('pas du json', 'moi'), null);
+  assert.equal(parseEnvelope(new TextEncoder().encode(envelope()), 'moi').type, 'catalog-request');
 });
 
-test('les trames binaires font l’aller-retour', () => {
-  const header = decodeFrame(encodeFrame(FRAME.HEADER, { name: 'a.mp3', size: 3, type: 'audio/mpeg' }));
-  assert.deepEqual(header, { kind: FRAME.HEADER, name: 'a.mp3', size: 3, type: 'audio/mpeg' });
-
-  const chunk = decodeFrame(encodeFrame(FRAME.CHUNK, { seq: 70000, data: Uint8Array.of(1, 2, 3) }));
-  assert.equal(chunk.seq, 70000);
-  assert.deepEqual([...chunk.data], [1, 2, 3]);
-
-  assert.deepEqual(decodeFrame(encodeFrame(FRAME.END, 12)), { kind: FRAME.END, count: 12 });
-  assert.equal(decodeFrame(new Uint8Array(0)), null);
-  assert.equal(decodeFrame(Uint8Array.of(9, 9)), null);
+test('toMedia : unités du protocole, limites et doublons', () => {
+  const t = (over) => ({ fileName: 'a.mp3', title: 'A', artist: 'X', year: null, duration: 12.3456, size: 100, ...over });
+  const [m] = toMedia([t()]);
+  assert.deepEqual(m, { name: 'a.mp3', title: 'A', artist: 'X', year: 0, duration: 12346, size: 100 });
+  assert.equal(toMedia([t(), t()]).length, 1, 'noms uniques');
+  assert.equal(toMedia([t({ size: 10 * 1024 * 1024 + 1 })]).length, 0, 'fichier trop gros');
+  const many = Array.from({ length: 1500 }, (_, i) => t({ fileName: `${i}.mp3` }));
+  assert.equal(toMedia(many).length, MAX_CATALOG);
 });
 
-test('FileAssembler reconstitue un fichier même dans le désordre et avec des doublons', async () => {
+test('fromMedia convertit et ne fait pas confiance', () => {
+  assert.equal(fromMedia({ media: 3 }), null);
+  const [a, b] = fromMedia({ media: [
+    { name: 'Artiste - Titre.mp3', title: 'Titre', artist: 'Artiste', year: 2024, duration: 581000, size: 9611767 },
+    { name: '../../x.mp3', title: 'y'.repeat(999), year: 0, duration: -5, size: 'beaucoup' },
+    { name: 'Artiste - Titre.mp3' }, { title: 'sans nom' },
+  ] });
+  assert.equal(a.id, 'Artiste - Titre.mp3');
+  assert.equal(a.duration, 581);
+  assert.equal(a.year, 2024);
+  assert.equal(b.year, null);
+  assert.equal(b.duration, null);
+  assert.equal(b.size, 0);
+  assert.equal(b.title.length, 200);
+  assert.ok(!b.fileName.includes('/'));
+  assert.equal(b.id, '../../x.mp3', 'l’id reste le nom demandé au pair');
+});
+
+const sample = (n) => Uint8Array.from({ length: n }, (_, i) => (i * 7 + 3) & 255);
+
+test('un petit fichier part en un seul file-response', () => {
+  const messages = [...fileMessages('a.mp3', sample(1000))];
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, 'file-response');
   const asm = new FileAssembler();
-  asm.push({ kind: FRAME.HEADER, name: '../x.mp3', size: 6, type: 'audio/mpeg' });
-  asm.push({ kind: FRAME.CHUNK, seq: 1, data: Uint8Array.of(4, 5, 6) });
-  asm.push({ kind: FRAME.CHUNK, seq: 1, data: Uint8Array.of(4, 5, 6) });
-  asm.push({ kind: FRAME.END, count: 2 });
-  const result = asm.push({ kind: FRAME.CHUNK, seq: 0, data: Uint8Array.of(1, 2, 3) });
+  const result = asm.push(messages[0].type, messages[0].payload);
+  assert.deepEqual(result.bytes, sample(1000));
+});
+
+test('un gros fichier est coupé en morceaux de 512 Kio, dans l’ordre', () => {
+  const size = CHUNK_SIZE * 2 + 1234;
+  const messages = [...fileMessages('b.mp3', sample(size))];
+  assert.equal(messages.length, 3);
+  assert.deepEqual(messages.map((m) => m.payload.index), [0, 1, 2]);
+  assert.ok(messages.every((m) => m.type === 'file-chunk' && m.payload.count === 3 && m.payload.size === size));
+  for (const m of messages) assert.ok(JSON.stringify(m).length < 1024 * 1024, 'sous la limite du broker');
+
+  const asm = new FileAssembler();
+  let result;
+  for (const m of [messages[2], messages[0], messages[0], messages[1]]) result = asm.push(m.type, m.payload); // désordre + doublon
   assert.ok(result.done);
-  assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], [1, 2, 3, 4, 5, 6]);
-  assert.ok(!result.name.includes('/'));
+  assert.deepEqual(result.bytes, sample(size));
 });
 
-test('FileAssembler détecte un fichier incomplet ou une erreur distante', () => {
-  const asm = new FileAssembler();
-  asm.push({ kind: FRAME.HEADER, name: 'a', size: 10, type: '' });
-  asm.push({ kind: FRAME.CHUNK, seq: 0, data: Uint8Array.of(1) });
-  assert.throws(() => asm.push({ kind: FRAME.END, count: 1 }), /incomplet/);
-  assert.throws(() => new FileAssembler().push({ kind: FRAME.ERROR, message: 'Non' }), /Non/);
+test('la limite entre message unique et morceaux est respectée', () => {
+  assert.equal([...fileMessages('a', sample(SINGLE_MESSAGE_MAX))].length, 1);
+  assert.ok([...fileMessages('a', sample(SINGLE_MESSAGE_MAX + 1))][0].type === 'file-chunk');
 });
 
-test('parsePresence : message vide = hors ligne, noms bornés', () => {
-  assert.equal(parsePresence(''), null);
-  assert.equal(parsePresence('pas du json'), null);
-  assert.deepEqual(parsePresence(JSON.stringify({ name: '  Léa  ', trackCount: 12.7 })), { name: 'Léa', trackCount: 12 });
-  assert.equal(parsePresence(JSON.stringify({ name: 'x'.repeat(100) })).name.length, 40);
-});
-
-test('parseCatalog nettoie les morceaux et refuse le reste', () => {
-  assert.equal(parseCatalog('{"tracks":3}'), null);
-  const tracks = parseCatalog(JSON.stringify({ tracks: [{ id: 1, title: 'T', size: -4 }] }));
-  assert.equal(tracks[0].id, '1');
-  assert.equal(tracks[0].size, 0);
-});
-
-test('sanitizeRemoteTrack ne fait pas confiance au pair', () => {
-  const t = sanitizeRemoteTrack({ id: 42, title: 'x'.repeat(1000), size: -5, year: 'abc', hasCover: 'yes', fileName: '../../etc/passwd' });
-  assert.equal(t.id, '42');
-  assert.equal(t.title.length, 200);
-  assert.equal(t.size, 0);
-  assert.equal(t.year, null);
-  assert.equal(t.hasCover, false);
-  assert.ok(!t.fileName.includes('/'));
+test('FileAssembler refuse les réponses incohérentes', () => {
+  const ok = [...fileMessages('a', sample(10))][0].payload;
+  assert.throws(() => new FileAssembler().push('file-response', { ...ok, size: 11 }), /incomplet/);
+  assert.throws(() => new FileAssembler().push('file-response', { ...ok, size: 99 * 1024 * 1024 }), /Taille/);
+  assert.throws(() => new FileAssembler().push('file-chunk', { name: 'a', size: 10, index: 5, count: 2, data: ok.data }), /invalide/);
+  assert.throws(() => new FileAssembler().push('file-chunk', { name: 'a', size: 10, index: 0, count: 9999, data: ok.data }), /invalide/);
+  assert.throws(() => new FileAssembler().push('file-response', { name: 'a', size: 3, data: 42 }), /invalides/);
 });
 
 test('safeFileName', () => {

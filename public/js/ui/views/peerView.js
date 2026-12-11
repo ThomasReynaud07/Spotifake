@@ -15,7 +15,6 @@ export function peerView(app, { id }) {
 
   const table = createTrackTable({
     label: 'Morceaux de la médiathèque distante',
-    getCover: (track) => getPeer()?.covers.get(track.id),
     renderAction: (track) => importButton(track),
   });
 
@@ -154,11 +153,10 @@ export function peerView(app, { id }) {
     } else if (peer.catalog && peer.catalog.length > 0) {
       if (table.el.parentElement !== content) replace(content, table.el);
       table.setTracks(peer.catalog);
-      peer.requestCovers();
     } else if (peer.catalog) {
       replace(content, emptyState({ iconName: 'music', title: `${peer.name} ne partage encore aucun titre`, text: 'Revenez plus tard : la liste se met à jour automatiquement.' }));
     } else {
-      replace(content, emptyState({ busy: true, title: `Chargement de la médiathèque de ${peer.name}…`, text: 'Réception de la liste des titres depuis le broker.' }));
+      replace(content, emptyState({ busy: true, title: `Chargement de la médiathèque de ${peer.name}…`, text: 'Attente de son catalogue sur le broker.' }));
     }
   }
 
@@ -180,7 +178,6 @@ export function peerView(app, { id }) {
       else table.refreshActions();
     }),
     network.on('catalog', (peer) => peer.id === id && renderAll()),
-    network.on('cover', (peer, trackId) => peer.id === id && table.setCover(trackId, peer.covers.get(trackId))),
     library.on('change', () => {
       table.refreshActions();
       renderToolbar();
