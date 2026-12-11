@@ -36,8 +36,8 @@ const server = createServer(async (req, res) => {
     let pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
 
     if (pathname === '/api/config') {
-      const { username, password } = config.mqtt;
-      return send(res, 200, MIME_TYPES['.json'], JSON.stringify({ mqtt: { username, password } }));
+      const { host, port, username, password } = config.mqtt;
+      return send(res, 200, MIME_TYPES['.json'], JSON.stringify({ broker: { host, port }, mqtt: { username, password } }));
     }
     if (pathname === '/vendor/mqtt.js') return send(res, 200, MIME_TYPES['.js'], await readFile(MQTT_LIB));
 

@@ -117,12 +117,14 @@ export function settingsView(app) {
 
   /* ------------------------------------------------------------------ Réseau */
 
-  const urlInput = h('input', { class: 'input mono', id: 'signal-url', value: app.settings.signalingUrl, spellcheck: 'false' });
   const statusLine = h('span', { class: 'status' });
+  const brokerLine = h('code', {});
 
   function renderStatus() {
-    const labels = { online: 'Connecté au serveur de découverte', connecting: 'Connexion au serveur…', offline: 'Déconnecté' };
+    const labels = { online: 'Connecté au broker MQTT', connecting: 'Connexion au broker…', offline: 'Déconnecté' };
     replace(statusLine, h('span', { class: `dot ${network.status}` }), labels[network.status]);
+    const { host, port } = app.broker;
+    brokerLine.textContent = host ? `${host}:${port}` : '—';
   }
 
   const networkCard = h(
@@ -131,46 +133,37 @@ export function settingsView(app) {
     h(
       'div',
       { class: 'card-head' },
-      h('div', {}, h('h2', {}, 'Réseau'), h('p', { class: 'hint' }, 'Le serveur sert uniquement à se trouver : la musique passe directement d’un navigateur à l’autre (WebRTC).')),
+      h('div', {}, h('h2', {}, 'Réseau'), h('p', { class: 'hint' }, 'Votre catalogue est publié sur un broker MQTT ; les sons passent par le broker, morceau par morceau.')),
       statusLine,
     ),
     h(
       'div',
       { class: 'toggle-row' },
-      h('div', {}, h('strong', {}, 'Partager ma médiathèque'), h('span', {}, 'Désactivé : vous êtes invisible et ne voyez pas les autres.')),
+      h('div', {}, h('strong', {}, 'Partager ma médiathèque'), h('span', {}, 'Désactivé : vous êtes déconnecté du broker, invisible, et vous ne voyez pas les autres.')),
       toggleSwitch({ checked: app.settings.sharing, label: 'Partager ma médiathèque', onChange: (sharing) => app.updateSettings({ sharing }) }),
     ),
     h(
       'div',
       { class: 'field' },
-      h('label', { for: 'signal-url' }, 'Serveur de découverte'),
+      h('label', {}, 'Broker MQTT'),
       h(
         'div',
         { class: 'field-row' },
-        urlInput,
+        h('div', { class: 'input mono', style: { display: 'flex', 'align-items': 'center' } }, brokerLine),
         h(
           'button',
           {
             class: 'btn',
             onClick: () => {
-              app.updateSettings({ signalingUrl: urlInput.value.trim() || app.defaultSignalingUrl });
-              urlInput.value = app.settings.signalingUrl;
-              app.toast('Reconnexion au serveur de découverte…');
+              app.reconnect();
+              app.toast('Reconnexion au broker…');
             },
           },
           icon('refresh'),
-          'Se connecter',
+          'Se reconnecter',
         ),
       ),
-      h(
-        'p',
-        { class: 'hint' },
-        'En classe : un poste lance ',
-        h('code', {}, 'npm start'),
-        ', les autres saisissent ici ',
-        h('code', {}, 'ws://<IP-du-poste>:3000/signal'),
-        '.',
-      ),
+      h('p', { class: 'hint' }, 'Adresse et identifiants : fichier ', h('code', {}, 'config.local.json'), ' du serveur (voir le README).'),
     ),
   );
 
@@ -193,6 +186,7 @@ export function settingsView(app) {
     library.on('locations', renderLocations),
     library.on('change', renderLocations),
     network.on('status', renderStatus),
+    app.on('settings', renderStatus),
   ];
   return { el, destroy: () => cleanups.forEach((fn) => fn()) };
 }

@@ -7,7 +7,7 @@ import { avatar, emptyState, hueOf, menuButton, stickyToolbar } from '../compone
 import { createTrackTable } from '../trackTable.js';
 import { formatSize, formatTotalDuration, plural } from '../../core/format.js';
 
-const STATE_LABELS = { connected: 'Connexion directe', connecting: 'Connexion…', disconnected: 'Injoignable' };
+const STATE_LABELS = { connected: 'En ligne', disconnected: 'Hors ligne' };
 
 export function peerView(app, { id }) {
   const { network, library } = app;
@@ -157,17 +157,8 @@ export function peerView(app, { id }) {
       peer.requestCovers();
     } else if (peer.catalog) {
       replace(content, emptyState({ iconName: 'music', title: `${peer.name} ne partage encore aucun titre`, text: 'Revenez plus tard : la liste se met à jour automatiquement.' }));
-    } else if (peer.state === 'disconnected') {
-      replace(
-        content,
-        emptyState({
-          iconName: 'wifiOff',
-          title: 'Connexion directe impossible',
-          text: `${peer.name} est annoncé sur le réseau, mais la connexion pair-à-pair n’a pas pu s’établir (pare-feu, réseau isolé…). Nouvelle tentative automatique.`,
-        }),
-      );
     } else {
-      replace(content, emptyState({ busy: true, title: `Connexion à ${peer.name}…`, text: 'Récupération de la liste des titres.' }));
+      replace(content, emptyState({ busy: true, title: `Chargement de la médiathèque de ${peer.name}…`, text: 'Réception de la liste des titres depuis le broker.' }));
     }
   }
 

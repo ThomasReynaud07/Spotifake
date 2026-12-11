@@ -1,16 +1,12 @@
 /**
- * Réseau pair-à-pair.
+ * Réseau via le broker MQTT.
  *
- *  ┌────────┐  WebSocket (découverte + signalisation)  ┌─────────┐
- *  │ Pair A │ ───────────────────────────────────────► │ Serveur │
- *  └───┬────┘                                          └─────────┘
- *      │  WebRTC DataChannel (catalogue, pochettes, fichiers) — direct, sans serveur
- *  ┌───▼────┐
- *  │ Pair B │
- *  └────────┘
+ *  Navigateur ──WebSocket──► serveur Node ──TCP──► broker MQTT ◄── autres pairs
+ *             (tunnel /mqtt, voir server/tunnel.js)
  *
- * Le nouvel arrivant initie la connexion vers chaque pair déjà présent :
- * il n'y a donc jamais deux offres croisées.
+ * Chaque pair annonce sa présence et son catalogue (messages « retenus » : un
+ * nouvel arrivant les reçoit immédiatement), puis les sons sont envoyés par
+ * morceaux d'un pair à l'autre à travers le broker. Voir protocol.js.
  *
  * Événements émis :
  *  - « status »  : 'offline' | 'connecting' | 'online'
@@ -20,35 +16,34 @@
  *  - « upload »  ({ peer, track }) : un pair vient de télécharger un de nos sons
  */
 import { Emitter } from './emitter.js';
-import { CHUNK_SIZE, CatalogAssembler, catalogMessages, waitForBufferLow } from './transfer.js';
+import {
+  CHUNK_SIZE, FRAME, FileAssembler, decodeFrame, encodeFrame, isSafeId, parseCatalog, parsePresence, parseTopic, topics,
+} from './protocol.js';
 
-const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
 const INACTIVITY_TIMEOUT = 30_000;
-const MAX_RETRY_DELAY = 15_000;
+const CATALOG_DEBOUNCE = 1200;
+const IN_FLIGHT_CHUNKS = 8;
 
 export class Network extends Emitter {
   /** @type {'offline'|'connecting'|'online'} */
   status = 'offline';
   /** @type {Map<string, RemotePeer>} */
   peers = new Map();
-  id = randomId();
-  catalogVersion = 0;
+  id = '';
+  error = '';
 
-  #ws = null;
-  #url = '';
+  #client = null;
   #name = '';
-  #enabled = false;
-  #retryDelay = 1000;
-  #retryTimer = null;
   #catalogTimer = null;
+  #orphanCatalogs = new Map(); // catalogue reçu avant la présence de son propriétaire
 
   constructor(library) {
     super();
     this.library = library;
-    // Quand la médiathèque change, on prévient les pairs (regroupé pour éviter le spam pendant une analyse).
+    // Quand la médiathèque change, on republie le catalogue (regroupé pendant une analyse).
     library.on('change', () => {
       clearTimeout(this.#catalogTimer);
-      this.#catalogTimer = setTimeout(() => this.#broadcastCatalog(), 1200);
+      this.#catalogTimer = setTimeout(() => this.#publishCatalog(), CATALOG_DEBOUNCE);
     });
   }
 
@@ -56,154 +51,200 @@ export class Network extends Emitter {
     return [...this.peers.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   }
 
-  start(url, name) {
-    this.#url = url;
+  /**
+   * @param {{ id: string, name: string, tunnelUrl: string, username: string, password: string }} options
+   * @param {(options: object) => object} connect  `mqtt.connect` (injectable pour les tests)
+   */
+  async start({ id, name, tunnelUrl, username, password }, connect) {
+    this.stop();
+    this.id = id;
     this.#name = name;
-    this.#enabled = true;
-    this.#connect();
+    this.error = '';
+    this.#setStatus('connecting');
+
+    const client = connect(tunnelUrl, {
+      clientId: `spotifake-${id}`,
+      username,
+      password,
+      keepalive: 30,
+      reconnectPeriod: 2000,
+      connectTimeout: 10_000,
+      clean: true,
+      // Testament : si la connexion tombe brutalement, le broker annonce notre départ.
+      will: { topic: topics.presence(id), payload: '', retain: true, qos: 1 },
+    });
+    this.#client = client;
+
+    client.on('connect', () => {
+      this.error = '';
+      client.subscribe([topics.allPresence, topics.allCatalogs, topics.inbox(id)], { qos: 1 });
+      this.#publishPresence();
+      this.#publishCatalog();
+      this.#setStatus('online');
+    });
+    client.on('reconnect', () => this.#setStatus('connecting'));
+    client.on('offline', () => this.#setStatus('connecting'));
+    client.on('error', (error) => {
+      this.error = error.message;
+      this.emit('status', this.status);
+    });
+    client.on('message', (topic, payload) => {
+      try {
+        this.#onMessage(topic, payload);
+      } catch (error) {
+        console.warn(`Message MQTT ignoré (${topic})`, error);
+      }
+    });
   }
 
+  /** Quitte proprement : efface notre présence et notre catalogue sur le broker. */
   stop() {
-    this.#enabled = false;
-    clearTimeout(this.#retryTimer);
-    const ws = this.#ws;
-    this.#ws = null;
-    ws?.close();
+    clearTimeout(this.#catalogTimer);
+    const client = this.#client;
+    this.#client = null;
+    if (client) {
+      if (client.connected) {
+        client.publish(topics.presence(this.id), '', { retain: true, qos: 1 });
+        client.publish(topics.catalog(this.id), '', { retain: true, qos: 1 });
+      }
+      client.end(false);
+    }
     for (const peer of this.peers.values()) peer.close();
     this.peers.clear();
+    this.#orphanCatalogs.clear();
     this.#setStatus('offline');
     this.emit('peers');
   }
 
   setName(name) {
     this.#name = name;
-    this.#sendSignaling({ type: 'update', peer: { name } });
+    this.#publishPresence();
   }
 
-  /** Utilisé par RemotePeer pour transmettre offre / réponse / candidats ICE. */
-  signal(to, data) {
-    this.#sendSignaling({ type: 'signal', to, data });
+  /** Publie un message et attend l'accusé du broker. */
+  publish(topic, payload, { retain = false, qos = 1 } = {}) {
+    return new Promise((resolve, reject) => {
+      if (!this.#client?.connected) return reject(new Error('Non connecté au broker.'));
+      this.#client.publish(topic, payload, { retain, qos }, (error) => (error ? reject(error) : resolve()));
+    });
   }
 
-  /* ---------------------------- Signalisation ----------------------------- */
+  /* ------------------------------ Publication ------------------------------ */
 
-  #connect() {
-    clearTimeout(this.#retryTimer);
-    this.#setStatus('connecting');
+  #publishPresence() {
+    if (!this.#client?.connected) return;
+    const payload = JSON.stringify({ name: this.#name, trackCount: this.library.tracks.size });
+    this.#client.publish(topics.presence(this.id), payload, { retain: true, qos: 1 });
+  }
 
-    let ws;
+  #publishCatalog() {
+    if (!this.#client?.connected) return;
+    this.#publishPresence();
+    this.#client.publish(topics.catalog(this.id), JSON.stringify({ tracks: this.library.publicCatalog() }), { retain: true, qos: 1 });
+  }
+
+  /* ------------------------------- Réception ------------------------------- */
+
+  #onMessage(topic, payload) {
+    const info = parseTopic(topic);
+    if (!info) return;
+
+    switch (info.kind) {
+      case 'presence':
+        if (info.id !== this.id && isSafeId(info.id)) this.#onPresence(info.id, parsePresence(payload));
+        break;
+      case 'catalog':
+        if (info.id !== this.id && isSafeId(info.id)) this.#onCatalog(info.id, parseCatalog(payload));
+        break;
+      case 'request':
+        this.#onRequest(payload);
+        break;
+      case 'cover':
+        this.peers.get(info.from)?.onCover(payload);
+        break;
+      case 'file':
+        this.peers.get(info.from)?.onFileFrame(info.req, payload);
+        break;
+    }
+  }
+
+  #onPresence(id, presence) {
+    if (!presence) {
+      this.peers.get(id)?.close();
+      this.peers.delete(id);
+      this.#orphanCatalogs.delete(id);
+    } else {
+      let peer = this.peers.get(id);
+      if (!peer) {
+        peer = new RemotePeer(this, id, presence);
+        this.peers.set(id, peer);
+        const orphan = this.#orphanCatalogs.get(id);
+        if (orphan) peer.setCatalog(orphan);
+        this.#orphanCatalogs.delete(id);
+      } else {
+        peer.name = presence.name;
+        if (!peer.catalog) peer.trackCount = presence.trackCount;
+      }
+    }
+    this.emit('peers');
+  }
+
+  #onCatalog(id, catalog) {
+    const peer = this.peers.get(id);
+    if (!catalog) return;
+    if (peer) peer.setCatalog(catalog);
+    else this.#orphanCatalogs.set(id, catalog);
+  }
+
+  /** Demandes d'autres pairs (fichiers, pochettes). */
+  #onRequest(payload) {
+    let message;
     try {
-      ws = new WebSocket(this.#url);
+      message = JSON.parse(new TextDecoder().decode(payload));
     } catch {
-      this.#scheduleReconnect();
       return;
     }
-    this.#ws = ws;
+    if (!isSafeId(message?.from) || message.from === this.id) return;
+    if (message.t === 'get-covers') this.#sendCovers(message.from, message.ids);
+    else if (message.t === 'get-file' && isSafeId(message.req)) this.#sendFile(message.from, String(message.id), message.req);
+  }
 
-    ws.onopen = () => {
-      this.#retryDelay = 1000;
-      this.#sendSignaling({
-        type: 'join',
-        peer: { id: this.id, name: this.#name, trackCount: this.library.tracks.size },
-      });
-    };
-    ws.onmessage = ({ data }) => {
+  async #sendCovers(to, ids) {
+    if (!Array.isArray(ids)) return;
+    for (const id of ids.slice(0, 2000)) {
+      const track = this.library.tracks.get(String(id));
+      if (!track?.cover) continue;
       try {
-        this.#onSignalingMessage(JSON.parse(data));
-      } catch (error) {
-        console.warn('Message de signalisation invalide', error);
+        await this.publish(topics.cover(to, this.id), JSON.stringify({ id: track.id, data: await blobToDataUrl(track.cover) }), { qos: 0 });
+      } catch {
+        return;
       }
-    };
-    ws.onclose = () => {
-      if (this.#ws !== ws) return; // fermeture volontaire
-      this.#ws = null;
-      // Les connexions WebRTC déjà établies continuent de fonctionner sans le serveur.
-      this.#scheduleReconnect();
-    };
-  }
-
-  #scheduleReconnect() {
-    if (!this.#enabled) return;
-    this.#setStatus('connecting');
-    this.#retryTimer = setTimeout(() => this.#connect(), this.#retryDelay);
-    this.#retryDelay = Math.min(this.#retryDelay * 2, MAX_RETRY_DELAY);
-  }
-
-  #sendSignaling(message) {
-    if (this.#ws?.readyState === WebSocket.OPEN) this.#ws.send(JSON.stringify(message));
-  }
-
-  #onSignalingMessage(msg) {
-    switch (msg.type) {
-      case 'welcome':
-        this.#setStatus('online');
-        for (const info of msg.peers ?? []) this.#addPeer(info, true);
-        break;
-      case 'peer-joined':
-        this.#addPeer(msg.peer, false);
-        break;
-      case 'peer-updated': {
-        const peer = this.peers.get(msg.peer?.id);
-        if (peer) {
-          peer.name = msg.peer.name;
-          if (!peer.catalog) peer.trackCount = msg.peer.trackCount;
-          this.emit('peers');
-        }
-        break;
-      }
-      case 'peer-left':
-        this.peers.get(msg.id)?.close();
-        this.peers.delete(msg.id);
-        this.emit('peers');
-        break;
-      case 'signal': {
-        let peer = this.peers.get(msg.from);
-        // Une nouvelle offre sur un pair connu = il se reconnecte : on repart de zéro.
-        if (msg.data?.description?.type === 'offer' && peer?.pc.remoteDescription) {
-          peer.close();
-          peer = null;
-        }
-        peer ??= this.#addPeer({ id: msg.from, name: this.peers.get(msg.from)?.name ?? '…' }, false);
-        peer.handleSignal(msg.data);
-        break;
-      }
-      case 'error':
-        console.warn('Signalisation :', msg.message);
-        this.#ws?.close();
-        break;
     }
   }
 
-  #addPeer(info, initiator) {
-    if (!info?.id || info.id === this.id) return null;
-    const existing = this.peers.get(info.id);
-    if (existing && existing.state !== 'disconnected') {
-      Object.assign(existing, { name: info.name ?? existing.name });
-      this.emit('peers');
-      return existing;
-    }
-    existing?.close();
+  async #sendFile(to, trackId, req) {
+    const topic = topics.file(to, this.id, req);
+    const peer = this.peers.get(to);
+    try {
+      const track = this.library.tracks.get(trackId);
+      if (!track) throw new Error("Ce morceau n'est plus disponible.");
+      const file = await this.library.getFile(trackId);
 
-    const peer = new RemotePeer(this, info, initiator);
-    this.peers.set(peer.id, peer);
-    this.emit('peers');
-    return peer;
-  }
-
-  /** Appelé quand une connexion directe tombe : on retente si le pair est toujours annoncé. */
-  onPeerDisconnected(peer) {
-    this.emit('peers');
-    if (this.id > peer.id) return; // un seul des deux côtés relance (évite les offres croisées)
-    setTimeout(() => {
-      if (this.status === 'online' && this.peers.get(peer.id) === peer && peer.state === 'disconnected') {
-        this.#addPeer({ id: peer.id, name: peer.name, trackCount: peer.trackCount }, true);
+      await this.publish(topic, encodeFrame(FRAME.HEADER, { name: track.fileName, size: file.size, type: track.type }));
+      const inFlight = new Set();
+      let seq = 0;
+      for (let offset = 0; offset < file.size; offset += CHUNK_SIZE, seq++) {
+        const data = new Uint8Array(await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer());
+        const sent = this.publish(topic, encodeFrame(FRAME.CHUNK, { seq, data })).finally(() => inFlight.delete(sent));
+        inFlight.add(sent);
+        if (inFlight.size >= IN_FLIGHT_CHUNKS) await Promise.race(inFlight);
       }
-    }, 3000);
-  }
-
-  #broadcastCatalog() {
-    this.#sendSignaling({ type: 'update', peer: { trackCount: this.library.tracks.size } });
-    for (const peer of this.peers.values()) peer.sendCatalog();
+      await Promise.all(inFlight);
+      await this.publish(topic, encodeFrame(FRAME.END, seq));
+      if (peer) this.emit('upload', { peer, track });
+    } catch (error) {
+      this.publish(topic, encodeFrame(FRAME.ERROR, { message: error.message })).catch(() => {});
+    }
   }
 
   #setStatus(status) {
@@ -215,164 +256,62 @@ export class Network extends Emitter {
 
 /* -------------------------------------------------------------------------- */
 
-/** Connexion WebRTC avec un autre pair, et le protocole décrit dans transfer.js. */
+/** Un autre pair vu à travers le broker : catalogue, pochettes et téléchargements. */
 export class RemotePeer {
-  /** @type {'connecting'|'connected'|'disconnected'} */
-  state = 'connecting';
+  /** 'connected' tant que sa présence est annoncée, 'disconnected' une fois parti. */
+  state = 'connected';
   /** @type {Array|null} catalogue distant (null tant qu'il n'est pas reçu) */
   catalog = null;
   /** @type {Map<string, string>} pochettes reçues (data-URL) */
   covers = new Map();
 
-  #control = null;
-  #pendingCandidates = [];
   #transfers = new Map();
-  #assembler = new CatalogAssembler();
   #coversRequested = false;
 
-  constructor(network, info, initiator) {
+  constructor(network, id, { name, trackCount }) {
     this.network = network;
-    this.id = info.id;
-    this.name = info.name || 'Anonyme';
-    this.trackCount = info.trackCount ?? 0;
-
-    this.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    this.pc.onicecandidate = ({ candidate }) => {
-      if (candidate) network.signal(this.id, { candidate: candidate.toJSON() });
-    };
-    this.pc.onconnectionstatechange = () => {
-      if (['failed', 'closed'].includes(this.pc.connectionState)) this.#setState('disconnected');
-    };
-    this.pc.ondatachannel = ({ channel }) => {
-      if (channel.label === 'control') this.#setupControl(channel);
-      else if (channel.label.startsWith('file:')) this.#receiveFile(channel);
-    };
-
-    if (initiator) {
-      this.#setupControl(this.pc.createDataChannel('control'));
-      this.#sendOffer();
-    }
+    this.id = id;
+    this.name = name;
+    this.trackCount = trackCount;
   }
 
-  async #sendOffer() {
-    try {
-      await this.pc.setLocalDescription();
-      this.network.signal(this.id, { description: this.pc.localDescription });
-    } catch (error) {
-      console.warn('Création de l’offre WebRTC impossible', error);
-      this.#setState('disconnected');
-    }
-  }
-
-  async handleSignal({ description, candidate } = {}) {
-    try {
-      if (description) {
-        await this.pc.setRemoteDescription(description);
-        if (description.type === 'offer') {
-          await this.pc.setLocalDescription();
-          this.network.signal(this.id, { description: this.pc.localDescription });
-        }
-        for (const pending of this.#pendingCandidates.splice(0)) await this.pc.addIceCandidate(pending);
-      } else if (candidate) {
-        if (this.pc.remoteDescription) await this.pc.addIceCandidate(candidate);
-        else this.#pendingCandidates.push(candidate);
-      }
-    } catch (error) {
-      console.warn(`Signalisation avec ${this.name} échouée`, error);
-    }
+  setCatalog(catalog) {
+    this.catalog = catalog;
+    this.trackCount = catalog.length;
+    this.#coversRequested = false;
+    this.network.emit('catalog', this);
+    this.network.emit('peers');
   }
 
   close() {
-    for (const transfer of this.#transfers.values()) transfer.reject(new Error(`${this.name} s'est déconnecté.`));
-    this.pc.close();
     this.state = 'disconnected';
+    for (const transfer of [...this.#transfers.values()]) transfer.reject(new Error(`${this.name} s'est déconnecté.`));
   }
 
-  /* ------------------------------ Contrôle -------------------------------- */
-
-  #setupControl(channel) {
-    this.#control = channel;
-    channel.bufferedAmountLowThreshold = 256 * 1024;
-    channel.onopen = () => {
-      this.#setState('connected');
-      this.sendCatalog();
-    };
-    channel.onclose = () => this.#setState('disconnected');
-    channel.onmessage = ({ data }) => {
-      let message;
-      try {
-        message = JSON.parse(data);
-      } catch {
-        return;
-      }
-      this.#onControlMessage(message);
-    };
+  #request(message) {
+    return this.network.publish(topics.request(this.id), JSON.stringify({ ...message, from: this.network.id }));
   }
 
-  #send(message) {
-    if (this.#control?.readyState !== 'open') return false;
-    this.#control.send(JSON.stringify(message));
-    return true;
-  }
-
-  sendCatalog() {
-    const version = ++this.network.catalogVersion;
-    for (const message of catalogMessages(this.network.library.publicCatalog(), version)) this.#send(message);
-  }
-
-  /** Demande toutes les pochettes du catalogue (une seule fois par connexion et par catalogue). */
+  /** Demande toutes les pochettes du catalogue (une seule fois par catalogue reçu). */
   requestCovers() {
     if (this.#coversRequested || !this.catalog) return;
     const ids = this.catalog.filter((t) => t.hasCover && !this.covers.has(t.id)).map((t) => t.id);
-    if (ids.length && this.#send({ t: 'get-covers', ids })) this.#coversRequested = true;
+    if (ids.length === 0) return;
+    this.#coversRequested = true;
+    this.#request({ t: 'get-covers', ids }).catch(() => (this.#coversRequested = false));
   }
 
-  #onControlMessage(msg) {
-    switch (msg.t) {
-      case 'catalog': {
-        const catalog = this.#assembler.push(msg);
-        if (catalog) {
-          this.catalog = catalog;
-          this.trackCount = catalog.length;
-          this.#coversRequested = false;
-          this.network.emit('catalog', this);
-          this.network.emit('peers');
-        }
-        break;
+  onCover(payload) {
+    try {
+      const { id, data } = JSON.parse(new TextDecoder().decode(payload));
+      if (typeof data === 'string' && data.startsWith('data:image/jpeg') && data.length < 300_000) {
+        this.covers.set(String(id), data);
+        this.network.emit('cover', this, String(id));
       }
-      case 'get-covers':
-        this.#sendCovers(msg.ids);
-        break;
-      case 'cover':
-        if (typeof msg.data === 'string' && msg.data.startsWith('data:image/') && msg.data.length < 300_000) {
-          this.covers.set(String(msg.id), msg.data);
-          this.network.emit('cover', this, String(msg.id));
-        }
-        break;
-      case 'get-file':
-        this.#sendFile(String(msg.req), String(msg.id));
-        break;
-      case 'file-error':
-        this.#transfers.get(String(msg.req))?.reject(new Error(String(msg.message)));
-        break;
+    } catch {
+      /* pochette illisible : ignorée */
     }
   }
-
-  async #sendCovers(ids) {
-    if (!Array.isArray(ids)) return;
-    for (const id of ids) {
-      const track = this.network.library.tracks.get(id);
-      if (!track?.cover) continue;
-      try {
-        if (this.#control.bufferedAmount > 1024 * 1024) await waitForBufferLow(this.#control);
-        this.#send({ t: 'cover', id, data: await blobToDataUrl(track.cover) });
-      } catch {
-        return; // canal fermé
-      }
-    }
-  }
-
-  /* ------------------------------ Fichiers -------------------------------- */
 
   /**
    * Télécharge un son du pair.
@@ -393,100 +332,35 @@ export class RemotePeer {
         this.#transfers.delete(req);
         fn(value);
       };
+      const assembler = new FileAssembler();
       const transfer = {
+        assembler,
         resolve: settle(resolve),
         reject: settle(reject),
-        onProgress: (received, total) => {
+        onActivity: () => {
           armTimeout();
-          onProgress?.(received, total);
+          onProgress?.(assembler.received, assembler.size);
         },
       };
 
       this.#transfers.set(req, transfer);
-      if (!this.#send({ t: 'get-file', id: trackId, req })) {
-        transfer.reject(new Error(`${this.name} n'est pas connecté.`));
-        return;
-      }
-      armTimeout();
+      this.#request({ t: 'get-file', id: trackId, req }).then(armTimeout, (error) => transfer.reject(error));
     });
   }
 
-  async #sendFile(req, trackId) {
-    let channel = null;
+  onFileFrame(req, payload) {
+    const transfer = this.#transfers.get(req);
+    const frame = decodeFrame(payload);
+    if (!transfer || !frame) return;
     try {
-      const track = this.network.library.tracks.get(trackId);
-      if (!track) throw new Error("Ce morceau n'est plus disponible.");
-      const file = await this.network.library.getFile(trackId);
-
-      channel = this.pc.createDataChannel(`file:${req}`);
-      channel.binaryType = 'arraybuffer';
-      channel.bufferedAmountLowThreshold = CHUNK_SIZE * 8;
-      await new Promise((resolve, reject) => {
-        channel.onopen = resolve;
-        channel.onclose = () => reject(new Error('Canal fermé'));
-      });
-
-      channel.send(JSON.stringify({ name: track.fileName, size: file.size, type: track.type }));
-      for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
-        if (channel.bufferedAmount > CHUNK_SIZE * 16) await waitForBufferLow(channel);
-        channel.send(await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer());
-      }
-      channel.send('end');
-      this.network.emit('upload', { peer: this, track });
+      const result = transfer.assembler.push(frame);
+      transfer.onActivity();
+      if (result.done) transfer.resolve({ blob: result.blob, name: result.name });
     } catch (error) {
-      this.#send({ t: 'file-error', req, message: error.message });
-      channel?.close();
-    }
-  }
-
-  #receiveFile(channel) {
-    const transfer = this.#transfers.get(channel.label.slice('file:'.length));
-    if (!transfer) {
-      channel.close();
-      return;
-    }
-
-    channel.binaryType = 'arraybuffer';
-    const chunks = [];
-    let header = null;
-    let received = 0;
-
-    channel.onmessage = ({ data }) => {
-      if (typeof data !== 'string') {
-        chunks.push(data);
-        received += data.byteLength;
-        transfer.onProgress(received, header?.size ?? 0);
-      } else if (!header) {
-        try {
-          header = JSON.parse(data);
-          transfer.onProgress(0, header.size);
-        } catch {
-          transfer.reject(new Error('En-tête de transfert invalide.'));
-          channel.close();
-        }
-      } else if (data === 'end') {
-        channel.close();
-        const blob = new Blob(chunks, { type: header.type || 'application/octet-stream' });
-        if (blob.size === header.size) transfer.resolve({ blob, name: header.name });
-        else transfer.reject(new Error('Transfert incomplet.'));
-      }
-    };
-    channel.onclose = () => transfer.reject(new Error('Transfert interrompu.'));
-  }
-
-  #setState(state) {
-    if (this.state === state) return;
-    this.state = state;
-    if (state === 'disconnected') {
-      for (const transfer of this.#transfers.values()) transfer.reject(new Error(`${this.name} s'est déconnecté.`));
-      this.network.onPeerDisconnected(this);
-    } else {
-      this.network.emit('peers');
+      transfer.reject(error);
     }
   }
 }
-
-/* -------------------------------------------------------------------------- */
 
 function randomId(bytes = 12) {
   return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');

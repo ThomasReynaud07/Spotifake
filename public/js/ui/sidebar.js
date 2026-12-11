@@ -6,7 +6,7 @@ import { avatar, toggleSwitch } from './components.js';
 import { plural } from '../core/format.js';
 
 const NETWORK_LABELS = { online: 'Connecté', connecting: 'Connexion…', offline: 'Hors ligne' };
-const PEER_LABELS = { connecting: 'Connexion directe…', disconnected: 'Injoignable' };
+const PEER_LABELS = { disconnected: 'Hors ligne' };
 
 export function mountSidebar(app) {
   const el = document.getElementById('sidebar');
@@ -44,7 +44,7 @@ export function mountSidebar(app) {
 
   function peersEmptyText() {
     if (!app.settings.sharing) return 'Le partage est désactivé. Activez-le pour voir les autres médiathèques.';
-    if (network.status !== 'online') return 'Recherche du serveur de découverte…';
+    if (network.status !== 'online') return network.error ? `Broker injoignable : ${network.error}` : 'Connexion au broker MQTT…';
     return "Personne d'autre en ligne pour l'instant.";
   }
 
@@ -58,7 +58,7 @@ export function mountSidebar(app) {
         'a',
         { class: 'brand', href: '#/library' },
         h('img', { src: 'assets/logo.svg', alt: '' }),
-        h('div', {}, 'Spotifake', h('small', {}, 'BitRuisseau · pair-à-pair')),
+        h('div', {}, 'Spotifake', h('small', {}, 'BitRuisseau · MQTT')),
       ),
       h(
         'nav',

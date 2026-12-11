@@ -38,12 +38,12 @@ export function showOnboarding(app) {
         card,
         h('img', { class: 'logo', src: 'assets/logo.svg', alt: '' }),
         h('h1', { id: 'onboarding-title' }, 'Bienvenue sur Spotifake'),
-        h('p', { class: 'lead' }, 'Votre musique, partagée directement entre ordinateurs. Sans compte, sans cloud.'),
+        h('p', { class: 'lead' }, 'Votre musique, partagée entre ordinateurs grâce à un broker MQTT. Sans compte, sans cloud.'),
         h(
           'ul',
           { class: 'features' },
           feature('shield', 'Vos fichiers restent chez vous', 'Spotifake les lit sur place, sans les copier.'),
-          feature('network', 'Partage pair-à-pair', 'Parcourez les médiathèques des personnes connectées au même réseau.'),
+          feature('network', 'Partage par MQTT', 'Parcourez les médiathèques des autres personnes connectées au même broker.'),
           feature('download', 'Importez pour écouter hors ligne', 'Un son importé reste disponible même si son propriétaire se déconnecte.'),
         ),
         h(

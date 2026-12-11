@@ -8,7 +8,7 @@ import { db } from './core/db.js';
 import { Library, supportsFolderAccess } from './core/library.js';
 import { Player } from './core/player.js';
 import { Network } from './core/network.js';
-import { safeFileName } from './core/transfer.js';
+import { safeFileName } from './core/protocol.js';
 import { plural } from './core/format.js';
 import { replace } from './ui/dom.js';
 import { toast } from './ui/components.js';
@@ -24,8 +24,11 @@ class App extends Emitter {
   player = new Player(this.library);
   network = new Network(this.library);
 
-  defaultSignalingUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/signal`;
-  settings = { name: '', sharing: true, signalingUrl: this.defaultSignalingUrl, onboarded: false };
+  /** Le serveur Node de cette page relaie vers le broker MQTT (voir server/tunnel.js). */
+  tunnelUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/mqtt`;
+  settings = { name: '', sharing: true, peerId: randomPeerId(), onboarded: false };
+  /** Infos du broker affichées dans les réglages (renseignées au démarrage du réseau). */
+  broker = { host: '', port: 0 };
   route = { name: 'library', params: {} };
 
   /** Imports en cours ou terminés, par « idPair:idMorceau ». */
@@ -37,7 +40,9 @@ class App extends Emitter {
   importKey = (peerId, trackId) => `${peerId}:${trackId}`;
 
   async start() {
-    this.settings = { ...this.settings, ...((await db.get('kv', 'settings')) ?? {}) };
+    const { signalingUrl, ...saved } = (await db.get('kv', 'settings')) ?? {}; // « signalingUrl » : ancien réglage WebRTC
+    this.settings = { ...this.settings, ...saved };
+    await db.set('kv', 'settings', this.settings); // mémorise l'identifiant de pair généré au premier lancement
 
     mountSidebar(this);
     mountPlayerBar(this);
@@ -49,7 +54,7 @@ class App extends Emitter {
     this.library.init().catch((error) => toast(`Chargement de la médiathèque impossible : ${error.message}`, 'error'));
 
     if (!this.settings.onboarded) await showOnboarding(this);
-    this.#applyNetworkSettings();
+    this.reconnect();
   }
 
   /* -------------------------------------------------------------- Réglages */
@@ -62,14 +67,28 @@ class App extends Emitter {
 
     if (!this.settings.onboarded) return;
     if (patch.name !== undefined && patch.name !== previous.name) this.network.setName(this.settings.name);
-    if ((patch.sharing !== undefined && patch.sharing !== previous.sharing) || patch.signalingUrl !== undefined) {
-      this.#applyNetworkSettings();
-    }
+    if (patch.sharing !== undefined && patch.sharing !== previous.sharing) this.reconnect();
   }
 
-  #applyNetworkSettings() {
+  /** (Re)connecte au broker MQTT, ou se déconnecte si le partage est désactivé. */
+  async reconnect() {
     this.network.stop();
-    if (this.settings.sharing) this.network.start(this.settings.signalingUrl, this.settings.name);
+    if (!this.settings.sharing) return;
+    try {
+      const [{ mqtt, broker }, { connect }] = await Promise.all([
+        fetch('/api/config').then((r) => r.json()),
+        import('/vendor/mqtt.js'),
+      ]);
+      this.broker = broker;
+      this.emit('settings', this.settings);
+      if (!this.settings.sharing) return; // désactivé pendant le chargement
+      await this.network.start(
+        { id: this.settings.peerId, name: this.settings.name, tunnelUrl: this.tunnelUrl, ...mqtt },
+        connect,
+      );
+    } catch (error) {
+      toast(`Connexion au broker MQTT impossible : ${error.message}`, 'error', 8000);
+    }
   }
 
   /* ---------------------------------------------------------------- Actions */
@@ -190,6 +209,10 @@ class App extends Emitter {
       }
     });
   }
+}
+
+function randomPeerId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** Navigateurs sans File System Access API : sélection de dossier via <input>. */
