@@ -1,0 +1,8 @@
+{
+  "mqtt": {
+    "host": "mqtt.blue.section-inf.ch",
+    "port": 1883,
+    "username": "",
+    "password": ""
+  }
+}
