@@ -3,6 +3,7 @@
  */
 import { h, icon, replace } from './dom.js';
 import { avatar, toggleSwitch } from './components.js';
+import { openPlaylistDialog, playlistArt } from './playlistUi.js';
 import { plural } from '../core/format.js';
 
 const NETWORK_LABELS = { online: 'Connecté', connecting: 'Connexion…', offline: 'Hors ligne' };
@@ -42,6 +43,26 @@ export function mountSidebar(app) {
     );
   }
 
+  function playlistItem(playlist) {
+    const active = app.route.name === 'playlist' && app.route.params.id === playlist.id;
+    return h(
+      'a',
+      { class: `peer-item pl-item ${active ? 'active' : ''}`, href: `#/playlist/${encodeURIComponent(playlist.id)}`, 'aria-current': active ? 'page' : null },
+      playlistArt(app, playlist),
+      h(
+        'span',
+        { class: 'peer-meta' },
+        h('span', { class: 'peer-name' }, playlist.name),
+        h('span', { class: 'peer-sub' }, plural(app.playlists.resolve(playlist.id).tracks.length, 'titre')),
+      ),
+    );
+  }
+
+  async function createPlaylist() {
+    const playlist = await openPlaylistDialog(app, null);
+    if (playlist) location.hash = `#/playlist/${encodeURIComponent(playlist.id)}`;
+  }
+
   function peersEmptyText() {
     if (!app.settings.sharing) return 'Le partage est désactivé. Activez-le pour voir les autres médiathèques.';
     if (network.status !== 'online') return network.error ? `Broker injoignable : ${network.error}` : 'Connexion au broker MQTT…';
@@ -66,6 +87,15 @@ export function mountSidebar(app) {
         h('div', { class: 'nav-title' }, 'Bibliothèque'),
         navItem('#/library', 'library', 'Ma médiathèque', library.tracks.size, route.name === 'library'),
         navItem('#/settings', 'settings', 'Emplacements & réglages', null, route.name === 'settings'),
+        h(
+          'div',
+          { class: 'nav-title' },
+          h('span', {}, 'Playlists'),
+          h('button', { class: 'icon-btn', title: 'Nouvelle playlist', 'aria-label': 'Nouvelle playlist', onClick: createPlaylist }, icon('plus')),
+        ),
+        app.playlists.list.length > 0
+          ? app.playlists.list.map(playlistItem)
+          : h('div', { class: 'peers-empty' }, 'Créez une playlist pour regrouper vos titres préférés.'),
         h(
           'div',
           { class: 'nav-title' },
@@ -98,6 +128,7 @@ export function mountSidebar(app) {
     [network, 'peers'],
     [network, 'status'],
     [library, 'change'],
+    [app.playlists, 'change'],
     [app, 'route'],
     [app, 'settings'],
   ]) {

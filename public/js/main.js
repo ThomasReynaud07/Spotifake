@@ -8,6 +8,7 @@ import { db } from './core/db.js';
 import { Library, supportsFolderAccess } from './core/library.js';
 import { Player } from './core/player.js';
 import { Network } from './core/network.js';
+import { Playlists } from './core/playlists.js';
 import { safeFileName } from './core/protocol.js';
 import { plural } from './core/format.js';
 import { replace } from './ui/dom.js';
@@ -17,12 +18,14 @@ import { mountPlayerBar } from './ui/playerBar.js';
 import { showOnboarding } from './ui/onboarding.js';
 import { libraryView } from './ui/views/libraryView.js';
 import { peerView } from './ui/views/peerView.js';
+import { playlistView } from './ui/views/playlistView.js';
 import { settingsView } from './ui/views/settingsView.js';
 
 class App extends Emitter {
   library = new Library();
   player = new Player(this.library);
   network = new Network(this.library);
+  playlists = new Playlists(this.library);
 
   /** Le serveur Node de cette page relaie vers le broker MQTT (voir server/tunnel.js). */
   tunnelUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/mqtt`;
@@ -43,6 +46,8 @@ class App extends Emitter {
     const { signalingUrl, ...saved } = (await db.get('kv', 'settings')) ?? {}; // « signalingUrl » : ancien réglage WebRTC
     this.settings = { ...this.settings, ...saved };
     await db.set('kv', 'settings', this.settings); // mémorise l'identifiant de pair généré au premier lancement
+
+    await this.playlists.init();
 
     mountSidebar(this);
     mountPlayerBar(this);
@@ -168,13 +173,14 @@ class App extends Emitter {
       library: () => libraryView(this),
       settings: () => settingsView(this),
       peer: () => peerView(this, { id: decodeURIComponent(param ?? '') }),
+      playlist: () => playlistView(this, { id: decodeURIComponent(param ?? '') }),
     };
     if (!routes[name]) {
       location.hash = '#/library';
       return;
     }
 
-    this.route = { name, params: name === 'peer' ? { id: decodeURIComponent(param ?? '') } : {} };
+    this.route = { name, params: ['peer', 'playlist'].includes(name) ? { id: decodeURIComponent(param ?? '') } : {} };
     this.#view?.destroy();
     this.#view = routes[name]();
 

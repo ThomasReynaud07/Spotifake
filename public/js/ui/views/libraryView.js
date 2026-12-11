@@ -5,6 +5,7 @@
 import { h, icon, replace } from '../dom.js';
 import { artwork, emptyState, menuButton, stickyToolbar } from '../components.js';
 import { createTrackTable } from '../trackTable.js';
+import { openPlaylistMenu } from '../playlistUi.js';
 import { formatSize, formatTotalDuration, plural } from '../../core/format.js';
 
 export function libraryView(app) {
@@ -14,6 +15,22 @@ export function libraryView(app) {
     label: 'Morceaux de ma médiathèque',
     getCover: (track) => library.coverUrl(track.id),
     onPlay: (track, visible) => player.playList(visible.map((t) => t.id), track.id),
+    compactAction: true,
+    renderAction: (track) =>
+      h(
+        'button',
+        {
+          class: 'icon-btn',
+          title: 'Ajouter à une playlist',
+          'aria-label': `Ajouter ${track.title} à une playlist`,
+          'aria-haspopup': 'menu',
+          onClick: (event) => {
+            event.stopPropagation();
+            openPlaylistMenu(app, event.currentTarget, [track]);
+          },
+        },
+        icon('listPlus'),
+      ),
   });
 
   const heroMeta = h('div', { class: 'hero-meta' });

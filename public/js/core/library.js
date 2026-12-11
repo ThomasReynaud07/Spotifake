@@ -11,6 +11,7 @@ import { Emitter } from './emitter.js';
 import { db } from './db.js';
 import { headBytesNeeded, parseTags } from './metadata.js';
 import { trackFingerprint, trackId } from './format.js';
+import { makeThumbnail } from './image.js';
 
 export const AUDIO_EXTENSIONS = ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'weba'];
 export const supportsFolderAccess = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
@@ -18,7 +19,6 @@ export const supportsFolderAccess = typeof window !== 'undefined' && 'showDirect
 const IMPORTS_LOCATION_ID = 'browser-imports';
 const IMPORT_SUBFOLDER = 'Importés';
 const SCAN_CONCURRENCY = 4;
-const COVER_SIZE = 300;
 
 /**
  * @typedef {Object} Location
@@ -464,23 +464,6 @@ function probeDuration(file) {
     setTimeout(() => done(null), 10_000);
     audio.src = url;
   });
-}
-
-/** Réduit la pochette en miniature carrée JPEG (léger à stocker et à envoyer). */
-async function makeThumbnail(blob) {
-  try {
-    const bitmap = await createImageBitmap(blob);
-    const side = Math.min(bitmap.width, bitmap.height);
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = COVER_SIZE;
-    canvas
-      .getContext('2d')
-      .drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, COVER_SIZE, COVER_SIZE);
-    bitmap.close();
-    return await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-  } catch {
-    return null;
-  }
 }
 
 async function availableName(dir, fileName) {

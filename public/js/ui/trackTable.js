@@ -21,15 +21,18 @@ const COLUMNS = [
  * @param {(track) => string|null} [options.getCover]     URL de la pochette
  * @param {(track, visible: Array) => void} [options.onPlay]  lecture (absent = non jouable)
  * @param {(track) => Node} [options.renderAction]         contenu de la dernière colonne
+ * @param {boolean} [options.compactAction]               colonne d'action étroite (une icône)
+ * @param {boolean} [options.manualOrder]                 garde l'ordre fourni (playlist) tant qu'aucune colonne n'est triée
+ * @param {(trackId: string, ontoId: string|null) => void} [options.onReorder]  glisser-déposer (avec manualOrder)
  */
 const isTouch = () => matchMedia('(hover: none)').matches;
 
-export function createTrackTable({ label, getCover, onPlay, renderAction }) {
+export function createTrackTable({ label, getCover, onPlay, renderAction, compactAction = false, manualOrder = false, onReorder }) {
   let tracks = [];
   let byId = new Map();
   let visible = [];
   let query = '';
-  let sort = { key: 'artist', dir: 1 };
+  let sort = manualOrder ? { key: null, dir: 1 } : { key: 'artist', dir: 1 };
   let playing = { id: null, paused: true };
   let selectedId = null;
 
@@ -38,7 +41,7 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
   const el = h(
     'div',
     {
-      class: ['tracks', renderAction && 'with-action', onPlay && 'playable'].filter(Boolean).join(' '),
+      class: ['tracks', renderAction && 'with-action', compactAction && 'compact-action', onPlay && 'playable'].filter(Boolean).join(' '),
       role: 'table',
       'aria-label': label,
     },
@@ -51,7 +54,23 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
   function renderHead() {
     replace(
       head,
-      h('div', { class: 'th num', role: 'columnheader' }, '#'),
+      manualOrder
+        ? h(
+            'button',
+            {
+              class: `th num ${sort.key === null ? 'sorted' : ''}`,
+              role: 'columnheader',
+              title: 'Ordre de la playlist',
+              'aria-label': 'Revenir à l’ordre de la playlist',
+              onClick: () => {
+                sort = { key: null, dir: 1 };
+                renderHead();
+                refresh();
+              },
+            },
+            '#',
+          )
+        : h('div', { class: 'th num', role: 'columnheader' }, '#'),
       COLUMNS.map((col) => {
         const sorted = sort.key === col.key;
         return h(
@@ -78,6 +97,7 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
         class: 'row',
         role: 'row',
         dataset: { id: track.id },
+        draggable: canReorder() ? 'true' : null,
         // Sur écran tactile, un simple toucher lance la lecture.
         onClick: () => (isTouch() && onPlay ? onPlay(track, visible) : select(track.id)),
         onDblclick: () => onPlay?.(track, visible),
@@ -119,6 +139,7 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
       h('div', { class: 'cell num col-size', role: 'cell' }, formatSize(track.size)),
       renderAction && h('div', { class: 'cell cell-action', role: 'cell' }, renderAction(track)),
     );
+    if (canReorder()) bindDrag(row, track.id);
     if (track.id === playing.id) row.classList.add('playing', ...(playing.paused ? ['paused'] : []));
     if (track.id === selectedId) row.classList.add('selected');
     return row;
@@ -137,6 +158,35 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
     body.replaceChildren(fragment);
   }
 
+  /* ------------------------------------------------- Glisser-déposer */
+
+  /** Réordonner n'a de sens que dans l'ordre de la playlist, sans filtre actif. */
+  const canReorder = () => Boolean(onReorder) && sort.key === null && query.trim() === '';
+  let dragId = null;
+
+  function bindDrag(row, id) {
+    row.addEventListener('dragstart', (event) => {
+      dragId = id;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', id);
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      dragId = null;
+      body.querySelectorAll('.dragging, .drop-target').forEach((r) => r.classList.remove('dragging', 'drop-target'));
+    });
+    row.addEventListener('dragover', (event) => {
+      if (!dragId || dragId === id) return;
+      event.preventDefault();
+      body.querySelectorAll('.drop-target').forEach((r) => r.classList.remove('drop-target'));
+      row.classList.add('drop-target');
+    });
+    row.addEventListener('drop', (event) => {
+      event.preventDefault();
+      if (dragId && dragId !== id) onReorder(dragId, id);
+    });
+  }
+
   /* ------------------------------------------------------- Tri / filtre */
 
   function compute() {
@@ -147,7 +197,9 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
       return terms.every((term) => haystack.includes(term));
     };
     const { key, dir } = sort;
-    visible = tracks.filter(matches).sort(
+    visible = tracks.filter(matches);
+    if (key === null) return; // ordre manuel : celui de la liste fournie
+    visible.sort(
       (a, b) =>
         compareValues(a[key], b[key]) * dir ||
         compareValues(a.artist, b.artist) ||
@@ -162,7 +214,7 @@ export function createTrackTable({ label, getCover, onPlay, renderAction }) {
   }
 
   function setSort(key) {
-    sort = sort.key === key ? { key, dir: -sort.dir } : { key, dir: 1 };
+    sort = sort.key === null && key !== null ? { key, dir: 1 } : sort.key === key ? { key, dir: -sort.dir } : { key, dir: 1 };
     renderHead();
     refresh();
   }
