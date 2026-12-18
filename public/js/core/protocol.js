@@ -68,7 +68,7 @@ export function toMedia(tracks) {
   const names = new Set();
   let bytes = 0;
   for (const track of tracks) {
-    if (media.length >= MAX_CATALOG || !isValidFileName(track.fileName) || names.has(track.fileName)) continue;
+    if (media.length >= MAX_CATALOG || !isValidFileName(track.fileName) || !(track.size > 0) || names.has(track.fileName)) continue;
     const entry = {
       name: track.fileName,
       title: track.title,

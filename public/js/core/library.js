@@ -14,6 +14,9 @@ import { trackFingerprint, trackId } from './format.js';
 import { makeThumbnail } from './image.js';
 
 export const AUDIO_EXTENSIONS = ['mp3', 'flac', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'weba'];
+/** En dessous, un « fichier audio » ne contient rien d'écoutable (vide ou simple en-tête). */
+export const MIN_AUDIO_BYTES = 1024;
+
 export const supportsFolderAccess = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 
 const IMPORTS_LOCATION_ID = 'browser-imports';
@@ -175,6 +178,9 @@ export class Library extends Emitter {
     await forEachLimit(entries, SCAN_CONCURRENCY, async (entry) => {
       try {
         const track = await buildTrack(location, entry);
+        if (track.size < MIN_AUDIO_BYTES) return; // fichier vide : ignoré
+        const twin = this.#findDuplicate(track);
+        if (twin) return; // le même son est déjà dans la médiathèque
         seen.add(track.id);
         this.#addTrack(track, entry.getFile);
       } catch (error) {
@@ -261,7 +267,9 @@ export class Library extends Emitter {
   }
 
   /** Enregistre un son reçu dans la médiathèque locale et l'ajoute à la liste. */
-  async importFile(blob, fileName) {
+  async importFile(blob, fileName, fingerprint = null) {
+    if (blob.size < MIN_AUDIO_BYTES) throw new Error('Le fichier reçu est vide.');
+    if (fingerprint && this.fingerprints.has(fingerprint)) throw new Error('Ce son est déjà dans votre médiathèque.');
     const target = this.importTarget;
     let location;
     let entry;
@@ -285,12 +293,21 @@ export class Library extends Emitter {
     }
 
     const track = await buildTrack(location, entry);
+    if (this.#findDuplicate(track)) throw new Error('Ce son est déjà dans votre médiathèque.');
     this.#addTrack(track, entry.getFile);
     this.#changed();
     return track;
   }
 
   /* ------------------------------- Interne -------------------------------- */
+
+  /** Autre morceau déjà présent avec la même empreinte (taille + titre + artiste), sinon null. */
+  #findDuplicate(track) {
+    for (const other of this.tracks.values()) {
+      if (other.id !== track.id && other.fingerprint === track.fingerprint) return other;
+    }
+    return null;
+  }
 
   #addTrack(track, getFile) {
     this.#revokeCover(track.id);

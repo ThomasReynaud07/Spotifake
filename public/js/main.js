@@ -149,6 +149,10 @@ class App extends Emitter {
     if (!peer) return;
     const key = this.importKey(peer.id, track.id);
     if (this.imports.get(key)?.state === 'progress') return;
+    if (this.library.fingerprints.has(track.fingerprint)) {
+      if (!quiet) toast(`« ${track.title} » est déjà dans votre médiathèque.`, 'info');
+      return;
+    }
 
     const notify = () => this.emit('import', { peerId: peer.id, trackId: track.id });
     const setJob = (job) => {
@@ -173,7 +177,7 @@ class App extends Emitter {
         setJob({ state: 'progress', progress: total ? received / total : 0 });
       });
       setJob({ state: 'progress', progress: 1 });
-      await this.library.importFile(blob, safeFileName(name || track.fileName));
+      await this.library.importFile(blob, safeFileName(name || track.fileName), track.fingerprint);
       setJob({ state: 'done' });
       if (!quiet) toast(`« ${track.title} » a été ajouté à votre médiathèque.`, 'success');
     } catch (error) {
