@@ -8,9 +8,14 @@
  *  announce-presence  nœud → * ou nœud       { name, count? }
  *  catalog-request    nœud → * ou nœud       {}
  *  catalog-response   nœud → demandeur       { media: [{ name, title, artist, year, duration, size }] }
- *  file-request       demandeur → nœud       { name }
+ *  file-request       demandeur → nœud       { name, direct? }
  *  file-response      nœud → demandeur       { name, size, data }               (fichier ≤ ~760 Kio, base64)
  *  file-chunk         nœud → demandeur       { name, size, index, count, data } (morceaux de 512 Kio)
+ *
+ * Contrat BitRuisseau v2 (l'enveloppe garde v = 1) : pas de limite de taille de fichier ; si
+ * « direct » est vrai, le fichier est publié sur le topic personnel `elchoco/bitruisseau/<demandeur>`
+ * (au lieu du topic commun) pour ne pas encombrer les autres abonnés. Les gros fichiers sont lus
+ * et écrits morceau par morceau, sans être chargés en entier en mémoire.
  *
  * Il n'y a ni message de départ ni message d'erreur : un nœud qui ne s'annonce plus
  * est considéré parti, et un fichier introuvable ne reçoit pas de réponse.
@@ -19,15 +24,15 @@
 import { trackFingerprint } from './format.js';
 
 export const TOPIC = 'elchoco/bitruisseau';
-/** Version publiée. Le tableau des versions retire la v1 le 12.12.2026 : à relever si le broker la refuse. */
+/** Topic personnel d'un nœud : y arrivent les fichiers qu'il a demandés avec « direct ». */
+export const personalTopic = (id) => `${TOPIC}/${id}`;
+/** Version de l'enveloppe : la section BitRuisseau du contrat garde v = 1 (même pour son contrat v2). */
 export const PROTOCOL_VERSION = 1;
 export const ACCEPTED_VERSIONS = [1, 2, 3];
 
-export const MAX_FILE_SIZE = 10 * 1024 * 1024;
 export const MAX_CATALOG = 1000;
 export const SINGLE_MESSAGE_MAX = 760 * 1024;
 export const CHUNK_SIZE = 524_288;
-const MAX_CHUNKS = Math.ceil(MAX_FILE_SIZE / CHUNK_SIZE);
 const MAX_CATALOG_BYTES = 900 * 1024; // le broker refuse au-delà de 1 Mio
 
 const text = (value, max = 200) => String(value ?? '').slice(0, max);
@@ -57,13 +62,13 @@ export function parseEnvelope(raw, me) {
 
 /* --------------------------------- Catalogue ------------------------------- */
 
-/** Morceaux locaux → liste « media » (≤ 1000 entrées, fichiers ≤ 10 Mio, noms uniques, message < 1 Mio). */
+/** Morceaux locaux → liste « media » (≤ 1000 entrées, noms valides et uniques, message < 1 Mio). */
 export function toMedia(tracks) {
   const media = [];
   const names = new Set();
   let bytes = 0;
   for (const track of tracks) {
-    if (media.length >= MAX_CATALOG || track.size > MAX_FILE_SIZE || names.has(track.fileName)) continue;
+    if (media.length >= MAX_CATALOG || !isValidFileName(track.fileName) || names.has(track.fileName)) continue;
     const entry = {
       name: track.fileName,
       title: track.title,
@@ -86,8 +91,8 @@ export function fromMedia(payload) {
   const tracks = [];
   const names = new Set();
   for (const raw of payload.media.slice(0, MAX_CATALOG)) {
-    const name = text(raw?.name, 255);
-    if (!name || names.has(name)) continue;
+    const name = typeof raw?.name === 'string' ? raw.name : '';
+    if (!isValidFileName(name) || names.has(name)) continue;
     names.add(name);
     const size = Number.isFinite(raw?.size) && raw.size >= 0 ? Math.floor(raw.size) : 0;
     const title = text(raw?.title) || name.replace(/\.[^.]+$/, '');
@@ -113,6 +118,11 @@ function mimeOf(name) {
   const ext = name.split('.').pop()?.toLowerCase();
   const map = { mp3: 'audio/mpeg', flac: 'audio/flac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', weba: 'audio/webm' };
   return map[ext] ?? 'application/octet-stream';
+}
+
+/** Nom de fichier du contrat : non vide, ≤ 255 caractères, sans séparateur de dossier, ni « . » ni « .. ». */
+export function isValidFileName(name) {
+  return typeof name === 'string' && name.length > 0 && name.length <= 255 && !/[/\\]/.test(name) && name !== '.' && name !== '..';
 }
 
 /** Empêche un pair malveillant d'imposer un chemin (« ../../ ») ou un nom invalide. */
@@ -141,31 +151,40 @@ export function base64ToBytes(data) {
   return bytes;
 }
 
-/** Messages à envoyer pour un fichier : un file-response, ou des file-chunk dans l'ordre. */
-export function* fileMessages(name, bytes) {
-  const size = bytes.length;
+/**
+ * Messages à envoyer pour un fichier (Blob ou octets) : un file-response, ou des file-chunk dans l'ordre.
+ * Générateur asynchrone : chaque morceau n'est lu qu'au moment de l'envoi, le fichier n'est jamais
+ * chargé en entier en mémoire.
+ */
+export async function* fileMessages(name, source) {
+  const blob = source instanceof Blob ? source : new Blob([source]);
+  const size = blob.size;
+  const read = async (start, end) => new Uint8Array(await blob.slice(start, end).arrayBuffer());
   if (size <= SINGLE_MESSAGE_MAX) {
-    yield { type: 'file-response', payload: { name, size, data: bytesToBase64(bytes) } };
+    yield { type: 'file-response', payload: { name, size, data: bytesToBase64(await read(0, size)) } };
     return;
   }
   const count = Math.ceil(size / CHUNK_SIZE);
   for (let index = 0; index < count; index++) {
-    const part = bytes.subarray(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE);
-    yield { type: 'file-chunk', payload: { name, size, index, count, data: bytesToBase64(part) } };
+    const data = bytesToBase64(await read(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE));
+    yield { type: 'file-chunk', payload: { name, size, index, count, data } };
   }
 }
 
-/** Réassemble la réponse à une demande de fichier. Lève une Error si elle est incohérente. */
+/**
+ * Réassemble la réponse à une demande de fichier. Lève une Error si elle est incohérente.
+ * Les morceaux restent séparés (pas de copie en un seul gros tampon) : `done.parts` va dans un Blob.
+ */
 export class FileAssembler {
   #chunks = new Map();
   #count = null;
   received = 0;
   size = 0;
 
-  /** @returns {{ done: false } | { done: true, bytes: Uint8Array }} */
+  /** @returns {{ done: false } | { done: true, parts: Uint8Array[] }} */
   push(type, payload) {
     const size = payload.size;
-    if (!Number.isInteger(size) || size < 0 || size > MAX_FILE_SIZE) throw new Error('Taille de fichier invalide.');
+    if (!Number.isInteger(size) || size < 0) throw new Error('Taille de fichier invalide.');
     if (this.size && this.size !== size) throw new Error('Taille incohérente entre les morceaux.');
     this.size = size;
 
@@ -176,7 +195,7 @@ export class FileAssembler {
     }
 
     const { index, count } = payload;
-    if (!Number.isInteger(count) || count < 1 || count > MAX_CHUNKS) throw new Error('Nombre de morceaux invalide.');
+    if (!Number.isInteger(count) || count < 1 || count !== Math.ceil(size / CHUNK_SIZE)) throw new Error('Nombre de morceaux invalide.');
     if (this.#count !== null && this.#count !== count) throw new Error('Nombre de morceaux incohérent.');
     if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error('Numéro de morceau invalide.');
     this.#count = count;
@@ -191,13 +210,7 @@ export class FileAssembler {
   }
 
   #finish(parts) {
-    const bytes = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
-    let offset = 0;
-    for (const part of parts) {
-      bytes.set(part, offset);
-      offset += part.length;
-    }
-    if (bytes.length !== this.size) throw new Error('Transfert incomplet.');
-    return { done: true, bytes };
+    if (parts.reduce((sum, p) => sum + p.length, 0) !== this.size) throw new Error('Transfert incomplet.');
+    return { done: true, parts };
   }
 }

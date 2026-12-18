@@ -78,14 +78,14 @@ messages et ceux adressés à un autre.
 | `announce-presence` | nœud → `*` | `{ name, count }` |
 | `catalog-request` | nœud → `*` ou nœud | `{}` |
 | `catalog-response` | nœud → demandeur | `{ media: [{ name, title, artist, year, duration, size }] }` |
-| `file-request` | demandeur → nœud | `{ name }` |
+| `file-request` | demandeur → nœud | `{ name, direct? }` |
 | `file-response` | nœud → demandeur | `{ name, size, data }` (fichier ≤ 760 Kio, base64) |
 | `file-chunk` | nœud → demandeur | `{ name, size, index, count, data }` (morceaux de 512 Kio) |
 
 - `duration` en millisecondes, `size` en octets, `year` = 0 si inconnue. Un média est identifié par son nom de fichier.
 - **Pas de message de départ** : on s'annonce toutes les 10 s, et un nœud muet depuis 45 s disparaît de la liste.
-- **Limites** : 1000 titres par catalogue, 10 Mio par fichier (les fichiers plus gros ne sont pas partagés), 1 Mio par message.
+- **Limites** : 1000 titres par catalogue, 1 Mio par message. Contrat BitRuisseau v2 : **plus de limite de taille de fichier**. Les gros fichiers sont lus et envoyés morceau par morceau, et reçus sans être recopiés en un seul tampon.
+- **Topic personnel** : on s'abonne aussi à `elchoco/bitruisseau/<notre id>` et on met `direct: true` dans nos `file-request` ; le fichier arrive alors sur ce topic, sans encombrer les autres abonnés. Quand on nous demande un fichier avec `direct`, on répond sur le topic personnel du demandeur, sinon sur le topic commun (nœuds restés en v1).
 - Un fichier introuvable ne reçoit **aucune réponse** : le demandeur abandonne après 30 s sans nouvelles.
-- **Version** : on publie `v = 1` (comme la spécification BitRuisseau) et on accepte `v` de 1 à 3. Le tableau des versions de la
-  classe indique que la v1 est retirée le 12.12.2026 : si le broker la refuse, changer `PROTOCOL_VERSION` dans `protocol.js`.
+- **Version** : la section BitRuisseau du contrat garde `v = 1` dans l'enveloppe, même pour son contrat v2 (la retraite de la v1 d'El Choco ne la concerne pas). On accepte `v` de 1 à 3.
 - **Sécurité** : tout ce qui vient d'un autre nœud est validé (types, tailles, nombre de morceaux, noms de fichiers).

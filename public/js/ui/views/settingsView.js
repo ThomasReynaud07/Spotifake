@@ -133,7 +133,7 @@ export function settingsView(app) {
     h(
       'div',
       { class: 'card-head' },
-      h('div', {}, h('h2', {}, 'Réseau'), h('p', { class: 'hint' }, 'Protocole BitRuisseau : tout passe par le topic « elchoco/bitruisseau ». Seuls les fichiers de 10 Mo ou moins sont partagés.')),
+      h('div', {}, h('h2', {}, 'Réseau'), h('p', { class: 'hint' }, 'Protocole BitRuisseau : tout passe par le topic « elchoco/bitruisseau ». Les fichiers sont partagés quelle que soit leur taille.')),
       statusLine,
     ),
     h(

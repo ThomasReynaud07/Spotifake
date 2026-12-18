@@ -14,7 +14,7 @@
  *  - « upload »  ({ peer, track }) : un pair vient de télécharger un de nos sons
  */
 import { Emitter } from './emitter.js';
-import { TOPIC, FileAssembler, MAX_FILE_SIZE, fileMessages, fromMedia, makeEnvelope, parseEnvelope, toMedia } from './protocol.js';
+import { TOPIC, FileAssembler, fileMessages, fromMedia, isValidFileName, makeEnvelope, parseEnvelope, personalTopic, toMedia } from './protocol.js';
 
 const ANNOUNCE_INTERVAL = 10_000;
 const PEER_TIMEOUT = 45_000;
@@ -72,7 +72,7 @@ export class Network extends Emitter {
 
     client.on('connect', () => {
       this.error = '';
-      client.subscribe(TOPIC, { qos: 1 });
+      client.subscribe([TOPIC, personalTopic(id)], { qos: 1 });
       this.#announce();
       this.#send('catalog-request', '*', {}); // qui est là, et que partagent-ils ?
       this.#setStatus('online');
@@ -114,11 +114,11 @@ export class Network extends Emitter {
   }
 
   /** Envoie un message du protocole et attend l'accusé du broker (QoS 1). */
-  send(type, to, payload) {
+  send(type, to, payload, topic = TOPIC) {
     return new Promise((resolve, reject) => {
       if (!this.#client?.connected) return reject(new Error('Non connecté au broker.'));
       const message = makeEnvelope({ from: this.id, to, type, payload });
-      this.#client.publish(TOPIC, JSON.stringify(message), { qos: 1, retain: false }, (error) => (error ? reject(error) : resolve()));
+      this.#client.publish(topic, JSON.stringify(message), { qos: 1, retain: false }, (error) => (error ? reject(error) : resolve()));
     });
   }
 
@@ -127,7 +127,7 @@ export class Network extends Emitter {
   }
 
   #announce() {
-    this.#send('announce-presence', '*', { name: this.#name, count: this.library.tracks.size });
+    this.#send('announce-presence', '*', { name: this.#name.slice(0, 100), count: this.library.tracks.size });
   }
 
   /* ------------------------------- Réception ------------------------------- */
@@ -152,7 +152,7 @@ export class Network extends Emitter {
         break;
       }
       case 'file-request':
-        if (typeof payload.name === 'string') this.#sendFile(from, payload.name);
+        if (isValidFileName(payload.name)) this.#sendFile(from, payload.name, payload.direct === true);
         break;
       case 'file-response':
       case 'file-chunk':
@@ -202,12 +202,13 @@ export class Network extends Emitter {
   /* -------------------------------- Envoi ---------------------------------- */
 
   /** Un fichier introuvable ne reçoit aucune réponse (spécification). */
-  async #sendFile(to, name) {
+  async #sendFile(to, name, direct) {
     try {
-      const track = this.library.trackList.find((t) => t.fileName === name && t.size <= MAX_FILE_SIZE);
+      const track = this.library.trackList.find((t) => t.fileName === name);
       if (!track) return;
-      const bytes = new Uint8Array(await (await this.library.getFile(track.id)).arrayBuffer());
-      for (const { type, payload } of fileMessages(name, bytes)) await this.send(type, to, payload);
+      const topic = direct ? personalTopic(to) : TOPIC;
+      const file = await this.library.getFile(track.id);
+      for await (const { type, payload } of fileMessages(name, file)) await this.send(type, to, payload, topic);
       const peer = this.peers.get(to);
       if (peer) this.emit('upload', { peer, track });
     } catch {
@@ -284,7 +285,7 @@ export class RemotePeer {
         },
       };
       this.#transfers.set(name, transfer);
-      this.network.send('file-request', this.id, { name }).then(armTimeout, (error) => transfer.reject(error));
+      this.network.send('file-request', this.id, { name, direct: true }).then(armTimeout, (error) => transfer.reject(error));
     });
   }
 
@@ -294,7 +295,7 @@ export class RemotePeer {
     try {
       const result = transfer.assembler.push(type, payload);
       transfer.onActivity();
-      if (result.done) transfer.resolve({ blob: new Blob([result.bytes], { type: mimeFromName(payload.name) }), name: payload.name });
+      if (result.done) transfer.resolve({ blob: new Blob(result.parts, { type: mimeFromName(payload.name) }), name: payload.name });
     } catch (error) {
       transfer.reject(error);
     }
