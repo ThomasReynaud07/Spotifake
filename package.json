@@ -6,9 +6,9 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "start": "cargo run --release",
-    "dev": "cargo run",
-    "test": "node --test && cargo test"
+    "start": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release",
+    "dev": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo run",
+    "test": "node --test && PATH=\"$HOME/.cargo/bin:$PATH\" cargo test"
   },
   "engines": {
     "node": ">=18"
