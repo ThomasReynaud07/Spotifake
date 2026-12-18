@@ -2423,3 +2423,12 @@ body::after {
 }
 .dialog .cover-edit .btn .icon { width: 16px; height: 16px; }
 @media (max-width: 560px) { .dialog-body { grid-template-columns: 1fr; } }
+
+/* Sélecteur de dossier du serveur */
+.picker { width: min(560px, 100%); }
+.picker .hint { margin: -10px 0 14px; color: var(--text-3); }
+.picker-bar { display: flex; gap: 8px; margin-bottom: 10px; }
+.picker-path { display: block; margin-bottom: 10px; overflow-wrap: anywhere; }
+.picker-list { display: grid; align-content: start; gap: 2px; height: 280px; overflow-y: auto; padding: 4px; border: 2px solid var(--edge); background: #120b26; }
+.picker-list .menu-item { width: 100%; }
+.picker-empty { padding: 14px; color: var(--text-3); }

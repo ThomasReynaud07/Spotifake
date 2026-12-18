@@ -57,6 +57,8 @@ export class Library extends Emitter {
   /** @type {{done: number, total: number} | null} */
   scan = null;
   importLocationId = null;
+  /** Le serveur peut lire les dossiers (navigateurs sans File System Access : Firefox, Safari). */
+  serverFs = false;
 
   #sources = new Map(); // id du morceau → () => Promise<Blob>
   #coverUrls = new Map();
@@ -75,6 +77,7 @@ export class Library extends Emitter {
         status: await permissionStatus(handle),
       })),
     );
+    await this.#loadServerLocations();
     if ((await db.keys('imports')).length > 0) this.#ensureImportsLocation();
     this.emit('locations');
     await this.scanAll();
@@ -102,6 +105,42 @@ export class Library extends Emitter {
     return location;
   }
 
+  /**
+   * Détecte si le serveur peut lire les dossiers à la place du navigateur. Utile seulement sans
+   * File System Access API ; avec Chrome / Edge, le comportement reste celui du navigateur.
+   */
+  async detectServerFs() {
+    if (supportsFolderAccess) return false;
+    try {
+      this.serverFs = (await fetch('/api/fs/status')).ok;
+    } catch {
+      this.serverFs = false;
+    }
+    return this.serverFs;
+  }
+
+  async #loadServerLocations() {
+    if (!(await this.detectServerFs())) return;
+    try {
+      const folders = await (await fetch('/api/fs/folders')).json();
+      for (const { id, name } of folders) this.locations.push({ id, name, kind: 'server', status: 'ready' });
+    } catch (error) {
+      console.warn('Dossiers du serveur illisibles', error);
+    }
+  }
+
+  /** Enregistre un dossier lu par le serveur (chemin absolu sur cette machine). */
+  async addServerFolder(path) {
+    const response = await fetch('/api/fs/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || 'Dossier refusé par le serveur.');
+    const location = { id: body.id, name: body.name, kind: 'server', status: 'ready' };
+    this.locations.push(location);
+    this.emit('locations');
+    await this.scanLocation(location);
+    return location;
+  }
+
   /** Solution de repli (Firefox, Safari) : fichiers choisis via <input webkitdirectory>. */
   async addFiles(fileList) {
     const files = [...fileList].filter((f) => isAudioFile(f.name));
@@ -121,6 +160,8 @@ export class Library extends Emitter {
   }
 
   async removeLocation(id) {
+    const removed = this.locations.find((l) => l.id === id);
+    if (removed?.kind === 'server') await fetch(`/api/fs/folders/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
     this.locations = this.locations.filter((l) => l.id !== id);
     for (const track of [...this.tracks.values()]) {
       if (track.locationId === id) this.#removeTrack(track.id);
@@ -145,7 +186,7 @@ export class Library extends Emitter {
   }
 
   get importTarget() {
-    const folders = this.locations.filter((l) => l.kind === 'folder' && l.status === 'ready');
+    const folders = this.locations.filter((l) => (l.kind === 'folder' || l.kind === 'server') && l.status === 'ready');
     return folders.find((l) => l.id === this.importLocationId) ?? folders[0] ?? null;
   }
 
@@ -258,7 +299,7 @@ export class Library extends Emitter {
    */
   async prepareImport() {
     const target = this.importTarget;
-    if (!target) return;
+    if (!target?.handle) return; // dossier du serveur : pas d'autorisation à demander
     const options = { mode: 'readwrite' };
     if ((await target.handle.queryPermission(options)) === 'granted') return;
     if ((await target.handle.requestPermission(options)) !== 'granted') {
@@ -274,7 +315,14 @@ export class Library extends Emitter {
     let location;
     let entry;
 
-    if (target) {
+    if (target?.kind === 'server') {
+      // Le serveur écrit dans <dossier>/Importés/ (nom libre choisi par lui).
+      const response = await fetch(`/api/fs/import?folder=${encodeURIComponent(target.id)}&name=${encodeURIComponent(fileName)}`, { method: 'POST', body: blob });
+      const saved = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(saved.error || 'Le serveur a refusé le fichier.');
+      location = target;
+      entry = serverEntry(target.id, saved);
+    } else if (target) {
       // Écrit dans <dossier>/Importés/ : le fichier reste disponible hors de l'application.
       const dir = await target.handle.getDirectoryHandle(IMPORT_SUBFOLDER, { create: true });
       const name = await availableName(dir, fileName);
@@ -393,6 +441,11 @@ async function listEntries(location) {
       for await (const entry of walkDirectory(location.handle)) entries.push(entry);
       return entries;
     }
+    case 'server': {
+      const response = await fetch(`/api/fs/files?folder=${encodeURIComponent(location.id)}`);
+      if (!response.ok) throw new Error('Dossier illisible pour le serveur.');
+      return (await response.json()).map((file) => serverEntry(location.id, file));
+    }
     case 'session':
       return location.files.map((file) => ({
         path: file.webkitRelativePath || file.name,
@@ -421,14 +474,33 @@ async function* walkDirectory(dir, prefix = '') {
   }
 }
 
+/** Fichier lu par le serveur : taille et date connues d'avance, contenu téléchargé à la demande. */
+function serverEntry(folderId, { path, name, size, mtime }) {
+  const url = `/api/fs/file?folder=${encodeURIComponent(folderId)}&path=${encodeURIComponent(path)}`;
+  return {
+    path,
+    name,
+    size,
+    mtime,
+    getFile: async () => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Lecture impossible : ${name}`);
+      return new File([await response.blob()], name, { type: guessMime(name), lastModified: mtime });
+    },
+  };
+}
+
 /** Construit un morceau, en réutilisant le cache de métadonnées si le fichier n'a pas changé. */
 async function buildTrack(location, entry) {
-  const file = await entry.getFile();
-  const cacheKey = `${location.id}|${entry.path}|${file.size}|${file.lastModified ?? 0}`;
+  // Fichier du serveur : taille et date sont déjà connues, on ne le télécharge que si ses métadonnées ne sont pas en cache.
+  const file = entry.size === undefined ? await entry.getFile() : null;
+  const size = file ? file.size : entry.size;
+  const modified = file ? (file.lastModified ?? 0) : entry.mtime;
+  const cacheKey = `${location.id}|${entry.path}|${size}|${modified}`;
 
   let meta = await db.get('meta', cacheKey);
   if (!meta) {
-    meta = await extractMetadata(file, entry.name);
+    meta = await extractMetadata(file ?? (await entry.getFile()), entry.name);
     await db.set('meta', cacheKey, meta);
   }
 
@@ -437,10 +509,10 @@ async function buildTrack(location, entry) {
     locationId: location.id,
     path: entry.path,
     fileName: entry.name,
-    size: file.size,
-    type: file.type || guessMime(entry.name),
+    size,
+    type: file?.type || guessMime(entry.name),
     ...meta,
-    fingerprint: trackFingerprint({ size: file.size, title: meta.title, artist: meta.artist }),
+    fingerprint: trackFingerprint({ size, title: meta.title, artist: meta.artist }),
   };
 }
 

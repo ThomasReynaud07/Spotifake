@@ -29,6 +29,15 @@ Firefox et Safari fonctionnent en mode dégradé : les dossiers doivent être re
 > ⚠️ L'application doit être ouverte via `http://localhost` (contexte sécurisé exigé par le navigateur pour l'accès aux dossiers).
 > Chaque poste lance donc son propre `npm start`, et tous se retrouvent sur le même broker MQTT.
 
+### Firefox et Safari : dossiers lus par le serveur
+
+Ces navigateurs ne permettent pas d'ouvrir un dossier depuis la page. Spotifake utilise alors le serveur (qui tourne sur
+votre machine) : « Ajouter un dossier » ouvre un sélecteur alimenté par `/api/fs/browse`, le chemin est mémorisé dans
+`folders.local.json` (ignoré par git) et la page lit les fichiers en HTTP. Plus d'autorisation à redonner, plus de dossier à
+resélectionner. Chrome et Edge continuent d'utiliser l'accès direct du navigateur.
+Cette API n'est accessible que depuis la machine locale (adresse source + nom d'hôte + origine), ne sert que des fichiers
+audio situés dans un dossier enregistré et ignore les liens symboliques.
+
 ## Fonctionnalités
 
 | Cas d'utilisation (CDC) | Où |
@@ -47,6 +56,7 @@ Firefox et Safari fonctionnent en mode dégradé : les dossiers doivent être re
 ```
 server/
   server.js      serveur HTTP statique, /api/config, tunnel /mqtt
+  fsapi.js       API /api/fs : lecture des dossiers par le serveur (Firefox, Safari)
   tunnel.js      relais WebSocket → TCP vers le broker (testé)
   config.js      lecture de config.local.json et des variables d'environnement (testé)
 public/js/

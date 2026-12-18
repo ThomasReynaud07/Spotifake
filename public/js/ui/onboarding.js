@@ -103,6 +103,7 @@ export function showOnboarding(app) {
           'Choisissez un ou plusieurs dossiers. Vous pourrez en ajouter ou en retirer à tout moment dans « Emplacements & réglages ».',
         ),
         !supportsFolderAccess &&
+          !app.library.serverFs &&
           h(
             'div',
             { class: 'banner', style: { margin: '0 0 16px' } },

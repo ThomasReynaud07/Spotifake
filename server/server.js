@@ -2,6 +2,7 @@
  * Serveur Spotifake :
  *  - sert les fichiers statiques de l'application (dossier /public),
  *  - expose /api/config (identifiants du broker MQTT, jamais dans le dépôt),
+ *  - API /api/fs/* : lecture des dossiers de musique par le serveur (voir fsapi.js),
  *  - tunnel WebSocket /mqtt vers le broker MQTT (voir tunnel.js).
  *
  * Usage : `npm start` puis ouvrir http://localhost:3000
@@ -12,10 +13,12 @@ import { networkInterfaces } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.js';
+import { createFsApi } from './fsapi.js';
 import { attachTunnel } from './tunnel.js';
 
 const config = loadConfig();
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
+const fsApi = createFsApi({ storeFile: fileURLToPath(new URL('../folders.local.json', import.meta.url)) });
 const MQTT_LIB = fileURLToPath(new URL('../node_modules/mqtt/dist/mqtt.esm.js', import.meta.url));
 
 const MIME_TYPES = {
@@ -34,6 +37,7 @@ const send = (res, status, type, body) => res.writeHead(status, { 'Content-Type'
 
 const server = createServer(async (req, res) => {
   try {
+    if (await fsApi.handle(req, res, new URL(req.url, 'http://localhost'))) return;
     let pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
 
     if (pathname === '/api/config') {

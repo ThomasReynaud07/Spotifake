@@ -6,6 +6,7 @@
 import { Emitter } from './core/emitter.js';
 import { db } from './core/db.js';
 import { Library, supportsFolderAccess } from './core/library.js';
+import { openFolderPicker } from './ui/folderPicker.js';
 import { Player } from './core/player.js';
 import { Network } from './core/network.js';
 import { Playlists } from './core/playlists.js';
@@ -48,6 +49,7 @@ class App extends Emitter {
     await db.set('kv', 'settings', this.settings); // mémorise l'identifiant de pair généré au premier lancement
 
     await this.playlists.init();
+    await this.library.detectServerFs(); // avant l'affichage : les messages d'accueil en dépendent
 
     mountSidebar(this);
     mountPlayerBar(this);
@@ -110,9 +112,13 @@ class App extends Emitter {
 
   async addFolder() {
     try {
-      const location = supportsFolderAccess
-        ? await this.library.addFolder()
-        : await this.library.addFiles(await pickFilesFallback());
+      let location;
+      if (supportsFolderAccess) location = await this.library.addFolder();
+      else if (this.library.serverFs) {
+        const path = await openFolderPicker(); // Firefox, Safari : le serveur lit le dossier
+        if (!path) return;
+        location = await this.library.addServerFolder(path);
+      } else location = await this.library.addFiles(await pickFilesFallback());
       if (!location) return;
       const count = this.library.countTracks(location.id);
       if (count > 0) toast(`« ${location.name} » ajouté : ${plural(count, 'titre trouvé', 'titres trouvés')}.`, 'success');

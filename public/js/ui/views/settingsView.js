@@ -7,7 +7,7 @@ import { menuButton, toggleSwitch } from '../components.js';
 import { plural } from '../../core/format.js';
 import { supportsFolderAccess } from '../../core/library.js';
 
-const KIND_LABELS = { folder: 'Dossier', session: 'Sélection temporaire', imports: 'Stockage du navigateur' };
+const KIND_LABELS = { folder: 'Dossier', server: 'Dossier', session: 'Sélection temporaire', imports: 'Stockage du navigateur' };
 const STATUS_LABELS = { 'needs-permission': 'Autorisation requise', unavailable: 'Introuvable' };
 
 export function settingsView(app) {
@@ -59,7 +59,7 @@ export function settingsView(app) {
         ),
       ),
       loc.status === 'needs-permission' && h('button', { class: 'btn small primary', onClick: () => app.grantAccess() }, 'Autoriser'),
-      loc.kind === 'folder' &&
+      (loc.kind === 'folder' || loc.kind === 'server') &&
         loc.status === 'ready' &&
         !isImportTarget &&
         h('button', { class: 'btn small ghost', onClick: () => library.setImportLocation(loc.id), title: 'Les sons importés iront dans un sous-dossier « Importés »' }, 'Recevoir les imports'),
@@ -106,6 +106,7 @@ export function settingsView(app) {
       h('button', { class: 'btn small primary', onClick: () => app.addFolder() }, icon('folderPlus'), 'Ajouter un dossier'),
     ),
     !supportsFolderAccess &&
+      !library.serverFs &&
       h(
         'div',
         { class: 'banner', style: { margin: '0 0 16px' } },
