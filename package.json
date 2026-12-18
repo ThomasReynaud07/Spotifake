@@ -1,20 +1,16 @@
 {
   "name": "spotifake",
-  "version": "0.1.0",
-  "description": "BitRuisseau — médiathèque audio partagée en pair-à-pair (WebRTC)",
+  "version": "0.2.0",
+  "description": "BitRuisseau — médiathèque audio partagée via MQTT (serveur Rust, interface web)",
   "type": "module",
   "private": true,
   "license": "MIT",
   "scripts": {
-    "start": "node server/server.js",
-    "dev": "node --watch server/server.js",
-    "test": "node --test"
+    "start": "cargo run --release",
+    "dev": "cargo run",
+    "test": "node --test && cargo test"
   },
   "engines": {
     "node": ">=18"
-  },
-  "dependencies": {
-    "mqtt": "^5.17.0",
-    "ws": "^8.18.0"
   }
 }

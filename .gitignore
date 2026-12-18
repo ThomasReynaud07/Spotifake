@@ -3,3 +3,4 @@ node_modules/
 *.log
 config.local.json
 folders.local.json
+target/

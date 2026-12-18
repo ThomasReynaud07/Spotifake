@@ -13,30 +13,42 @@
 
 ## Démarrage
 
+Le serveur est écrit en **Rust** (un seul binaire, sans Node ni `npm install`). Il faut [Rust](https://rustup.rs) ;
+Node n'est utilisé que pour les tests de l'interface.
+
 ```bash
-npm install
 cp config.example.json config.local.json   # puis renseigner l'utilisateur et le mot de passe du broker
-npm start                                   # http://localhost:3000
-npm test                                    # tests unitaires (node --test)
+npm start                                   # = cargo run --release → http://localhost:3000
+npm test                                    # tests de l'interface (node --test) + du serveur (cargo test)
 ```
+
+Pour la conversion YouTube → MP3 : `brew install yt-dlp ffmpeg` (voir plus bas).
 
 `config.local.json` n'est jamais commité (voir `.gitignore`). Il contient l'adresse du broker, son port (1883)
 et les identifiants. Les variables d'environnement `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER` et `MQTT_PASS` ont la priorité.
 
 Navigateur recommandé : **Chrome, Edge ou Opera** (File System Access API : les dossiers sont mémorisés entre deux visites).
-Firefox et Safari fonctionnent en mode dégradé : les dossiers doivent être resélectionnés à chaque visite.
+Firefox et Safari fonctionnent aussi : le serveur lit les dossiers à leur place (voir ci-dessous).
 
 > ⚠️ L'application doit être ouverte via `http://localhost` (contexte sécurisé exigé par le navigateur pour l'accès aux dossiers).
 > Chaque poste lance donc son propre `npm start`, et tous se retrouvent sur le même broker MQTT.
 
 ### Firefox et Safari : dossiers lus par le serveur
 
-Ces navigateurs ne permettent pas d'ouvrir un dossier depuis la page. Spotifake utilise alors le serveur (qui tourne sur
+Ces navigateurs ne permettent pas d'ouvrir un dossier depuis la page. Spotifake utilise alors le serveur Rust (qui tourne sur
 votre machine) : « Ajouter un dossier » ouvre un sélecteur alimenté par `/api/fs/browse`, le chemin est mémorisé dans
 `folders.local.json` (ignoré par git) et la page lit les fichiers en HTTP. Plus d'autorisation à redonner, plus de dossier à
 resélectionner. Chrome et Edge continuent d'utiliser l'accès direct du navigateur.
 Cette API n'est accessible que depuis la machine locale (adresse source + nom d'hôte + origine), ne sert que des fichiers
 audio situés dans un dossier enregistré et ignore les liens symboliques.
+
+### Conversion YouTube → MP3 (local)
+
+Bouton **YouTube → MP3** dans *Ma médiathèque* : collez un lien `youtube.com` / `youtu.be`, le serveur lance `yt-dlp` et
+`ffmpeg` sur votre machine, enregistre le MP3 dans `~/Music/Spotifake/YouTube` (dossier ajouté automatiquement à la
+médiathèque) et la page l'affiche à la fin. Seuls les liens YouTube sont acceptés, l'API est réservée à la machine locale,
+une vidéo à la fois par lien (pas de playlist). À utiliser pour du contenu que vous avez le droit de copier : les conditions
+d'utilisation de YouTube et le droit d'auteur restent de votre responsabilité.
 
 ## Fonctionnalités
 
@@ -54,11 +66,15 @@ audio situés dans un dossier enregistré et ignore les liens symboliques.
 ## Architecture
 
 ```
-server/
-  server.js      serveur HTTP statique, /api/config, tunnel /mqtt
-  fsapi.js       API /api/fs : lecture des dossiers par le serveur (Firefox, Safari)
-  tunnel.js      relais WebSocket → TCP vers le broker (testé)
-  config.js      lecture de config.local.json et des variables d'environnement (testé)
+src/              serveur Rust (axum + tokio)
+  main.rs        assemblage des routes, démarrage
+  statics.rs     fichiers de public/ (sans sortie possible du dossier)
+  tunnel.rs      relais WebSocket → TCP vers le broker MQTT
+  fsapi.rs       API /api/fs : dossiers lus par le serveur, lecture partielle, import (testé)
+  meta.rs        métadonnées et pochettes lues côté serveur (lofty + image)
+  youtube.rs     API /api/yt : conversion YouTube → MP3 avec yt-dlp et ffmpeg (testé)
+  config.rs      config.local.json et variables d'environnement (testé)
+public/          interface web (JavaScript, exécutée par le navigateur)
 public/js/
   core/          logique sans interface
     library.js   emplacements, analyse des fichiers, cache, import
@@ -74,7 +90,7 @@ test/            tests unitaires
 ```
 
 **Pourquoi un tunnel ?** Le broker n'accepte que du MQTT « brut » (port 1883), qu'un navigateur ne peut pas ouvrir.
-Le serveur Node relaie donc les octets du navigateur vers le broker sans les lire ; la librairie `mqtt` tourne dans
+Le serveur Rust relaie donc les octets du navigateur vers le broker sans les lire ; la librairie `mqtt` tourne dans
 le navigateur et parle directement au broker à travers ce tunnel.
 
 ### Protocole BitRuisseau (MQTT)

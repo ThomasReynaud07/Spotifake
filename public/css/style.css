@@ -2432,3 +2432,11 @@ body::after {
 .picker-list { display: grid; align-content: start; gap: 2px; height: 280px; overflow-y: auto; padding: 4px; border: 2px solid var(--edge); background: #120b26; }
 .picker-list .menu-item { width: 100%; }
 .picker-empty { padding: 14px; color: var(--text-3); }
+
+/* YouTube → MP3 */
+.dialog.yt { width: min(560px, 100%); }
+.dialog.yt .hint { margin: -6px 0 14px; color: var(--text-3); }
+.dialog.yt .yt-legal { margin: 14px 0 0; font-size: 11px; }
+.yt-progress .track { height: 14px; border: 2px solid var(--edge); background: #120b26; }
+.yt-progress .fill { height: 100%; width: 0; background: repeating-linear-gradient(90deg, var(--pink) 0 6px, #ff8cc0 6px 12px); transition: width 0.4s steps(6); }
+.yt-status { min-height: 1.5em; margin-top: 8px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }

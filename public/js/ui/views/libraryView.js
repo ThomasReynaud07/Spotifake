@@ -2,6 +2,7 @@
  * Vue « Ma médiathèque » : consultation des contenus locaux
  * (Titre, Artiste, Année, Durée, Taille), recherche, tri et lecture.
  */
+import { openYoutubeDialog } from '../youtubeDialog.js';
 import { h, icon, replace } from '../dom.js';
 import { artwork, emptyState, menuButton, stickyToolbar } from '../components.js';
 import { createTrackTable } from '../trackTable.js';
@@ -71,6 +72,13 @@ export function libraryView(app) {
       icon('refresh'),
       h('span', { class: 'btn-label' }, 'Actualiser'),
     ),
+    library.serverFs &&
+      h(
+        'button',
+        { class: 'btn ghost small', onClick: () => openYoutubeDialog(app), title: 'Convertir un lien YouTube en MP3 (en local)' },
+        icon('download'),
+        h('span', { class: 'btn-label' }, 'YouTube → MP3'),
+      ),
     h(
       'button',
       { class: 'btn small', onClick: () => app.addFolder(), title: 'Ajouter un dossier' },

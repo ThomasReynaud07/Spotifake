@@ -9,7 +9,7 @@
  */
 import { Emitter } from './emitter.js';
 import { db } from './db.js';
-import { headBytesNeeded, parseTags } from './metadata.js';
+import { headBytesNeeded, parseFileName, parseTags } from './metadata.js';
 import { trackFingerprint, trackId } from './format.js';
 import { makeThumbnail } from './image.js';
 
@@ -106,11 +106,11 @@ export class Library extends Emitter {
   }
 
   /**
-   * Détecte si le serveur peut lire les dossiers à la place du navigateur. Utile seulement sans
-   * File System Access API ; avec Chrome / Edge, le comportement reste celui du navigateur.
+   * Détecte si le serveur peut lire des dossiers. Sans File System Access API (Firefox, Safari), il
+   * remplace le navigateur pour tous les dossiers ; avec Chrome / Edge, il ne sert qu'aux dossiers
+   * qu'il crée lui-même (conversion YouTube) et les dossiers choisis restent lus par le navigateur.
    */
   async detectServerFs() {
-    if (supportsFolderAccess) return false;
     try {
       this.serverFs = (await fetch('/api/fs/status')).ok;
     } catch {
@@ -127,6 +127,18 @@ export class Library extends Emitter {
     } catch (error) {
       console.warn('Dossiers du serveur illisibles', error);
     }
+  }
+
+  /** Ajoute (si besoin) un dossier déjà enregistré côté serveur, puis relit son contenu. */
+  async syncServerFolder({ id, name }) {
+    let location = this.locations.find((l) => l.id === id);
+    if (!location) {
+      location = { id, name, kind: 'server', status: 'ready' };
+      this.locations.push(location);
+      this.emit('locations');
+    }
+    await this.scanLocation(location);
+    return location;
   }
 
   /** Enregistre un dossier lu par le serveur (chemin absolu sur cette machine). */
@@ -482,12 +494,33 @@ function serverEntry(folderId, { path, name, size, mtime }) {
     name,
     size,
     mtime,
-    getFile: async () => {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`Lecture impossible : ${name}`);
-      return new File([await response.blob()], name, { type: guessMime(name), lastModified: mtime });
+    getFile,
+    // Métadonnées lues par le serveur : le fichier n'est pas téléchargé pour l'analyse.
+    readMeta: async () => {
+      const response = await fetch(url.replace('/file?', '/meta?'));
+      const found = response.ok ? await response.json() : {};
+      const fromName = parseFileName(name);
+      return {
+        title: found.title || fromName.title || name || 'Sans titre',
+        artist: found.artist || fromName.artist || '',
+        album: found.album || '',
+        year: found.year ?? null,
+        duration: found.duration ?? (await probeDuration(await getFile())),
+        cover: found.cover ? new Blob([base64ToBytes(found.cover)], { type: 'image/jpeg' }) : null,
+      };
     },
   };
+
+  async function getFile() {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Lecture impossible : ${name}`);
+    return new File([await response.blob()], name, { type: guessMime(name), lastModified: mtime });
+  }
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }
 
 /** Construit un morceau, en réutilisant le cache de métadonnées si le fichier n'a pas changé. */
@@ -500,7 +533,7 @@ async function buildTrack(location, entry) {
 
   let meta = await db.get('meta', cacheKey);
   if (!meta) {
-    meta = await extractMetadata(file ?? (await entry.getFile()), entry.name);
+    meta = entry.readMeta ? await entry.readMeta() : await extractMetadata(file ?? (await entry.getFile()), entry.name);
     await db.set('meta', cacheKey, meta);
   }
 
