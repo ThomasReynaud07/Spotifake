@@ -63,7 +63,10 @@ class App extends Emitter {
     this.#bindGlobalEvents();
 
     await this.player.init();
-    this.library.init().catch((error) => toast(`Chargement de la médiathèque impossible : ${error.message}`, 'error'));
+    this.library
+      .init()
+      .then(() => this.#autoGrantOnFirstClick())
+      .catch((error) => toast(`Chargement de la médiathèque impossible : ${error.message}`, 'error'));
 
     if (!this.settings.onboarded) await showOnboarding(this);
     this.reconnect();
@@ -117,6 +120,20 @@ class App extends Emitter {
     } catch (error) {
       if (error.name !== 'AbortError') toast(error.message, 'error');
     }
+  }
+
+  /**
+   * Les dossiers sont mémorisés, mais Chrome redemande l'accès à chaque session.
+   * Le navigateur exige un geste de l'utilisateur : on réutilise donc le premier
+   * clic, où qu'il soit, pour afficher la demande (au lieu d'obliger à chercher le bouton).
+   */
+  #autoGrantOnFirstClick() {
+    if (this.library.pendingLocations.length === 0) return;
+    const handler = () => {
+      document.removeEventListener('pointerdown', handler, true);
+      if (this.library.pendingLocations.length > 0) this.grantAccess();
+    };
+    document.addEventListener('pointerdown', handler, true);
   }
 
   async grantAccess() {
